@@ -1114,7 +1114,7 @@ async function loadDoctor() {
       h("p", { class: "muted" }, "À lancer sur chaque machine. Sous Windows, envoyez le JSON : il sert à valider le format.")),
     h("button", { class: "btn", type: "button", onclick: () => copy(JSON.stringify(d, null, 2)) }, "Copier le diagnostic (JSON)"),
     h("button", { class: "btn ghost", type: "button", onclick: () => { state.doctor = null; loadDoctor(); } }, "Actualiser")),
-    d.conseils.map((x) => h("div", { class: "note warn" }, x)),
+    ...d.conseils.map((x) => h("div", { class: "note warn" }, x)),
     h("div", { class: "doc-grid" },
       h("div", { class: "panel" }, h("h3", {}, "Machine"), kv([
         ["Système", d.os + (d.wsl ? " (WSL)" : "")], ["Plateforme", d.plateforme], ["Hôte", d.hote], ["Utilisateur", d.utilisateur],
