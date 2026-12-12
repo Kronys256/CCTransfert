@@ -136,8 +136,9 @@ onglets :
   - **reprise dans Claude Code** : un terminal s'ouvre dans le dossier du projet avec
     `claude --resume <id>`.
 
-  **Sélection multiple** (en bas de la liste) : on coche plusieurs sessions pour les
-  exporter d'un coup, chacune dans son fichier, ou pour les dupliquer.
+  **Plusieurs sessions à la fois** : chaque ligne a une case à cocher. Dès qu'une session
+  est cochée, on peut exporter toutes les sessions cochées d'un coup (un fichier chacune) ou
+  les dupliquer. « Tout cocher » et « Tout décocher » sont en bas de la liste.
 - **Importer** : on dépose le fichier `.CCTransfert`, ou on le choisit. L'interface
   propose ensuite :
   - le dossier cible : celui mémorisé pour ce projet, ou un projet du même nom sur la

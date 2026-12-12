@@ -26,7 +26,7 @@ const state = {
   project: null,
   search: "",
   forceRunning: false,
-  multi: null, // Set des sessions cochées en sélection multiple (null : sélection simple)
+  multi: new Set(), // sessions cochées : dès qu'il y en a une, le panneau passe en sélection multiple
   queue: [], // fichiers à importer ensuite : {file} (déposé) ou {path} (sur le disque)
   bundle: null,
   imp: null,
@@ -255,8 +255,12 @@ async function loadSessions() {
     const cwd = state.info && state.info.cwd;
     state.project = cwd && state.sessions.some((s) => s.root === cwd) ? cwd : "";
   }
+  const ids = new Set(state.sessions.map((s) => s.id));
+  const hadMulti = state.multi.size > 0;
+  state.multi.forEach((id) => { if (!ids.has(id)) state.multi.delete(id); });  // sessions disparues
   renderProjectSelect();
   renderList();
+  if (hadMulti && !state.multi.size) afterSelectionChange();
   if (state.selected && !state.sessions.some((s) => s.id === state.selected)) {
     state.selected = null;
     renderEmptyDetail();
@@ -300,16 +304,21 @@ function sessionRow(s) {
   const meta = [relTime(s.last), fmtSize(s.size), s.short];
   if (!state.project) meta.unshift(basename(s.root) || "?");
   const multi = state.multi;
+  const checked = multi.has(s.id);
+  // La case coche ou décoche ; le reste de la ligne ouvre la session, ou la coche s'il y a déjà une sélection.
   return h("button", {
-    class: "session-row" + ((multi ? multi.has(s.id) : s.id === state.selected) ? " selected" : ""),
+    class: "session-row" + ((multi.size ? checked : s.id === state.selected) ? " selected" : ""),
     type: "button",
     dataset: { id: s.id },
-    onclick: () => (multi ? toggleMulti(s.id) : selectSession(s.id)),
+    onclick: () => (multi.size ? toggleMulti(s.id) : selectSession(s.id)),
     title: s.first_prompt || s.title,
   },
-  h("div", { class: "t" }, multi ? h("span", { class: "tick" + (multi.has(s.id) ? " on" : "") }, multi.has(s.id) ? "✓" : "") : null,
-    h("span", { class: "title" }, s.title), badges),
-  h("div", { class: "m" }, meta.join(" · ")));
+  h("span", { class: "tick" + (checked ? " on" : ""), role: "checkbox", "aria-checked": String(checked),
+    title: checked ? "Décocher" : "Cocher pour exporter ou dupliquer plusieurs sessions",
+    onclick: (e) => { e.stopPropagation(); toggleMulti(s.id); } }, checked ? "✓" : ""),
+  h("span", { class: "row-body" },
+    h("div", { class: "t" }, h("span", { class: "title" }, s.title), badges),
+    h("div", { class: "m" }, meta.join(" · "))));
 }
 
 function renderList() {
@@ -329,20 +338,22 @@ function renderList() {
     items.forEach((s) => list.append(sessionRow(s)));
   }
   const foot = clear($("#list-foot"));
-  foot.append(`${items.length} session${items.length > 1 ? "s" : ""}`, " · ",
-    h("button", { class: "copy", type: "button", onclick: () => loadSessions().then(() => toast("Liste actualisée")) }, "actualiser"),
-    " · ",
-    ...(state.multi
-      ? [h("button", { class: "copy", type: "button", onclick: () => { items.forEach((s) => state.multi.add(s.id)); renderList(); renderMulti(); } }, "tout cocher"),
-        " · ", h("button", { class: "copy", type: "button", onclick: () => setMulti(false) }, "terminer la sélection")]
-      : [h("button", { class: "copy", type: "button", title: "Exporter plusieurs sessions d'un coup (un fichier par session)", onclick: () => setMulti(true) }, "sélection multiple")]));
+  const n = state.multi.size;
+  const allChecked = items.length > 0 && items.every((s) => state.multi.has(s.id));
+  foot.append(
+    h("button", { class: "btn small", type: "button", disabled: !items.length || allChecked,
+      onclick: () => { items.forEach((s) => state.multi.add(s.id)); afterSelectionChange(); } }, "Tout cocher"),
+    h("button", { class: "btn small", type: "button", disabled: !n, onclick: () => { state.multi.clear(); afterSelectionChange(); } },
+      n ? `Tout décocher (${n})` : "Tout décocher"),
+    h("span", { class: "grow" }),
+    h("span", {}, `${items.length} session${items.length > 1 ? "s" : ""}`),
+    h("button", { class: "copy", type: "button", onclick: () => loadSessions().then(() => toast("Liste actualisée")) }, "actualiser"));
 }
 
-function setMulti(on) {
-  state.multi = on ? new Set(state.selected ? [state.selected] : []) : null;
+function afterSelectionChange() {
   state.forceRunning = false;
   renderList();
-  if (on) renderMulti();
+  if (state.multi.size) renderMulti();
   else if (state.selected) selectSession(state.selected);
   else renderEmptyDetail();
 }
@@ -350,15 +361,15 @@ function setMulti(on) {
 function toggleMulti(id) {
   if (state.multi.has(id)) state.multi.delete(id);
   else state.multi.add(id);
-  renderList();
-  renderMulti();
+  afterSelectionChange();
 }
 
 function renderEmptyDetail() {
   clear($("#detail")).append(h("div", { class: "empty big" },
     h("div", { class: "empty-icon" }, "⇢"),
     h("p", {}, "Choisissez une session à exporter."),
-    h("p", { class: "muted" }, "Elle sera enregistrée dans un fichier .CCTransfert à copier sur l'autre machine.")));
+    h("p", { class: "muted" }, "Elle sera enregistrée dans un fichier .CCTransfert à copier sur l'autre machine (clé USB, scp, cloud…)."),
+    h("p", { class: "muted" }, "Pour en exporter ou en dupliquer plusieurs d'un coup, cochez leurs cases.")));
 }
 
 async function selectSession(id) {

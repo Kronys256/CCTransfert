@@ -289,7 +289,10 @@ input.path { font-family: var(--mono); font-size: 13px; }
 .list-tools input { flex: 1; }
 .list-tools select { max-width: 45%; }
 .session-list { flex: 1; overflow: auto; padding: 6px; }
-.list-foot { padding: 7px 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
+.list-foot { padding: 7px 10px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px;
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.list-foot .grow { flex: 1; }
+.list-foot .btn.small { padding: 3px 9px; font-size: 12px; }
 .group-head {
   position: sticky;
   top: -6px;
@@ -320,6 +323,8 @@ input.path { font-family: var(--mono); font-size: 13px; }
 }
 .session-row:hover { background: var(--hover); }
 .session-row.selected { background: var(--accent-soft); border-left-color: var(--accent); }
+.session-row { display: flex; gap: 10px; align-items: center; }
+.session-row .row-body { flex: 1; min-width: 0; }
 .session-row .t { display: flex; gap: 6px; align-items: baseline; }
 .session-row .t span.title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 .session-row .m { color: var(--muted); font-size: 12.5px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -514,11 +519,13 @@ dialog.picker { width: min(860px, 94vw); }
 /* Sélection multiple, phrase de passe, file d'import */
 .mt0 { margin-top: 0; }
 .session-row .tick {
-  flex: none; align-self: center;
-  width: 16px; height: 16px; border-radius: 4px;
+  flex: none;
+  width: 18px; height: 18px; border-radius: 4px;
   border: 1.5px solid var(--muted);
-  font-size: 11px; line-height: 13px; text-align: center; font-weight: 700;
+  font-size: 12px; line-height: 15px; text-align: center; font-weight: 700;
+  cursor: pointer;
 }
+.session-row .tick:hover { border-color: var(--accent); background: var(--accent-soft); }
 .session-row .tick.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .multi-list { margin: 6px 0 12px; padding-left: 18px; max-height: 30vh; overflow: auto; }
 .multi-list li { margin: 2px 0; }

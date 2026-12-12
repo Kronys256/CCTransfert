@@ -160,6 +160,7 @@ def test_raccourcis_proposes_une_seule_fois(gui, tmp_path, monkeypatch):
     monkeypatch.setattr(shortcuts, "_paths", lambda: paths)
     monkeypatch.setattr(shortcuts, "_win_create", lambda p: open(p, "w").close())
     monkeypatch.setattr(shortcuts, "_linux_create", lambda p, trusted: open(p, "w").close())
+    monkeypatch.setattr(shortcuts, "assoc_status", lambda: False)  # ne pas lire le vrai registre / xdg-mime
     os.makedirs(os.path.dirname(paths["desktop"]))
     os.makedirs(os.path.dirname(paths["menu"]))
     call = gui["call"]
