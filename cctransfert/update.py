@@ -3,6 +3,8 @@
 * Vérification : un appel anonyme à l'API publique des releases GitHub (seul en-tête
   envoyé en plus du minimum : `User-Agent: CCTransfert/<version>`). En automatique, au
   plus une fois par jour, désactivable.
+* Canal : « stable » (dernière release publiée) ou « beta » (pré-versions comprises,
+  tags du type v1.3.0-beta.1). Une pré-version est plus ancienne que la version finale.
 * Installation selon la façon dont CCTransfert est installé :
   - exe Windows / binaire Linux (version autonome) : téléchargement, vérification sha256,
     remplacement de l'exécutable, redémarrage ;
@@ -29,7 +31,7 @@ from . import __version__
 from .jsonio import write_json_atomic
 from .profile import no_window
 
-REPO = os.environ.get("CCTRANSFERT_UPDATE_REPO", "MrGautier256/CCTransfert")
+REPO = os.environ.get("CCTRANSFERT_UPDATE_REPO", "Kronys256/CCTransfert")
 API = os.environ.get("CCTRANSFERT_UPDATE_API", "https://api.github.com").rstrip("/")
 RELEASES_URL = "https://github.com/{}/releases".format(REPO)
 CHECK_INTERVAL = 24 * 3600
@@ -67,13 +69,37 @@ def save_state(**changes):
     return d
 
 
+CHANNELS = ("stable", "beta")
+_PRE_RANK = {"dev": 0, "a": 1, "alpha": 1, "b": 2, "beta": 2, "rc": 3, "c": 3}
+
+
 def parse_version(v):
     m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)", (v or "").strip())
     return tuple(int(x) for x in m.groups()) if m else None
 
 
+def version_key(v):
+    """Clé de tri : 1.3.0-beta.1 < 1.3.0-beta.2 < 1.3.0-rc.1 < 1.3.0. None si illisible."""
+    v = (v or "").strip()
+    base = parse_version(v)
+    if not base:
+        return None
+    rest = re.sub(r"^v?\d+\.\d+\.\d+", "", v).lstrip("-.").lower()
+    if not rest:
+        return base + (1, 0, 0)  # version finale
+    m = re.match(r"^(dev|alpha|beta|rc|a|b|c)[.\-]?(\d*)", rest)
+    if not m:
+        return base + (0, 0, 0)
+    return base + (0, _PRE_RANK[m.group(1)], int(m.group(2) or 0))
+
+
+def is_prerelease(v):
+    k = version_key(v)
+    return bool(k and k[3] == 0)
+
+
 def is_newer(latest, current=__version__):
-    a, b = parse_version(latest), parse_version(current)
+    a, b = version_key(latest), version_key(current)
     return bool(a and b and a > b)
 
 
@@ -81,9 +107,26 @@ def _request(url, timeout, accept="application/vnd.github+json"):
     return urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "CCTransfert/" + __version__})
 
 
-def latest_release(timeout=8):
-    """Dernière release publiée (hors brouillons et pré-versions)."""
-    url = "{}/repos/{}/releases/latest".format(API, REPO)
+def _release_dict(data):
+    tag = data.get("tag_name") or ""
+    return {
+        "version": tag.lstrip("v"),
+        "tag": tag,
+        "prerelease": bool(data.get("prerelease")) or is_prerelease(tag),
+        "url": data.get("html_url") or RELEASES_URL,
+        "notes": data.get("body") or "",
+        "published": data.get("published_at"),
+        "assets": [{"name": a.get("name"), "url": a.get("browser_download_url"), "size": a.get("size")}
+                   for a in data.get("assets") or []],
+    }
+
+
+def latest_release(timeout=8, channel="stable"):
+    """Dernière release publiée (hors brouillons ; pré-versions comprises en canal beta)."""
+    if channel == "beta":
+        url = "{}/repos/{}/releases?per_page=30".format(API, REPO)
+    else:
+        url = "{}/repos/{}/releases/latest".format(API, REPO)
     try:
         with urllib.request.urlopen(_request(url, timeout), timeout=timeout) as r:
             data = json.load(r)
@@ -93,16 +136,12 @@ def latest_release(timeout=8):
         raise UpdateError("GitHub a répondu {} {}".format(e.code, e.reason))
     except (OSError, ValueError) as e:
         raise UpdateError("vérification impossible : {}".format(getattr(e, "reason", e)))
-    tag = data.get("tag_name") or ""
-    return {
-        "version": tag.lstrip("v"),
-        "tag": tag,
-        "url": data.get("html_url") or RELEASES_URL,
-        "notes": data.get("body") or "",
-        "published": data.get("published_at"),
-        "assets": [{"name": a.get("name"), "url": a.get("browser_download_url"), "size": a.get("size")}
-                   for a in data.get("assets") or []],
-    }
+    if channel != "beta":
+        return _release_dict(data)
+    found = [_release_dict(d) for d in data if isinstance(d, dict) and not d.get("draft") and version_key(d.get("tag_name"))]
+    if not found:
+        raise UpdateError("aucune release publique trouvée pour {}".format(REPO))
+    return max(found, key=lambda r: version_key(r["version"]))
 
 
 # -- type d'installation ------------------------------------------------------------------------
@@ -166,17 +205,19 @@ def check(force=False):
     """Résultat de la vérification (avec cache d'un jour pour les vérifications automatiques)."""
     st = load_state()
     kind = install_kind()
-    res = {"current": __version__, "kind": kind, "kind_label": KIND_LABELS.get(kind, kind),
+    channel = st.get("channel") if st.get("channel") in CHANNELS else "stable"
+    res = {"current": __version__, "kind": kind, "kind_label": KIND_LABELS.get(kind, kind), "channel": channel,
            "auto_check": st.get("auto_check", True), "can_auto": kind in AUTO_KINDS,
            "available": False, "latest": None, "error": None, "releases_url": RELEASES_URL}
     if not force and not res["auto_check"]:
         return res
     latest = st.get("latest")
-    fresh = latest and time.time() - (st.get("checked_at") or 0) < CHECK_INTERVAL
+    fresh = (latest and st.get("checked_channel", "stable") == channel
+             and time.time() - (st.get("checked_at") or 0) < CHECK_INTERVAL)
     if force or not fresh:
         try:
-            latest = latest_release()
-            save_state(checked_at=time.time(), latest=latest)
+            latest = latest_release(channel=channel)
+            save_state(checked_at=time.time(), latest=latest, checked_channel=channel)
         except UpdateError as e:
             res["error"] = str(e)
             return res
@@ -257,7 +298,8 @@ def apply(release=None, progress=None):
     if kind not in AUTO_KINDS:
         raise UpdateError("mise à jour automatique impossible pour une {} : {}".format(
             KIND_LABELS.get(kind, kind), manual_instructions(kind, release)))
-    release = release or latest_release()
+    st = load_state()
+    release = release or latest_release(channel=st.get("channel") if st.get("channel") in CHANNELS else "stable")
     if not is_newer(release.get("version")):
         raise UpdateError("vous avez déjà la dernière version ({})".format(__version__))
     path = download_verified(release, kind, progress)

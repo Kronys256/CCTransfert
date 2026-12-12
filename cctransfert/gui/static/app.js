@@ -26,6 +26,8 @@ const state = {
   project: null,
   search: "",
   forceRunning: false,
+  multi: null, // Set des sessions cochées en sélection multiple (null : sélection simple)
+  queue: [], // fichiers à importer ensuite : {file} (déposé) ou {path} (sur le disque)
   bundle: null,
   imp: null,
   doctor: null,
@@ -297,14 +299,16 @@ function sessionRow(s) {
   if (s.sdk) badges.push(h("span", { class: "badge", title: "Créée par claude -p ou le SDK : absente du picker claude -r" }, "-p"));
   const meta = [relTime(s.last), fmtSize(s.size), s.short];
   if (!state.project) meta.unshift(basename(s.root) || "?");
+  const multi = state.multi;
   return h("button", {
-    class: "session-row" + (s.id === state.selected ? " selected" : ""),
+    class: "session-row" + ((multi ? multi.has(s.id) : s.id === state.selected) ? " selected" : ""),
     type: "button",
     dataset: { id: s.id },
-    onclick: () => selectSession(s.id),
+    onclick: () => (multi ? toggleMulti(s.id) : selectSession(s.id)),
     title: s.first_prompt || s.title,
   },
-  h("div", { class: "t" }, h("span", { class: "title" }, s.title), badges),
+  h("div", { class: "t" }, multi ? h("span", { class: "tick" + (multi.has(s.id) ? " on" : "") }, multi.has(s.id) ? "✓" : "") : null,
+    h("span", { class: "title" }, s.title), badges),
   h("div", { class: "m" }, meta.join(" · ")));
 }
 
@@ -326,7 +330,28 @@ function renderList() {
   }
   const foot = clear($("#list-foot"));
   foot.append(`${items.length} session${items.length > 1 ? "s" : ""}`, " · ",
-    h("button", { class: "copy", type: "button", onclick: () => loadSessions().then(() => toast("Liste actualisée")) }, "actualiser"));
+    h("button", { class: "copy", type: "button", onclick: () => loadSessions().then(() => toast("Liste actualisée")) }, "actualiser"),
+    " · ",
+    ...(state.multi
+      ? [h("button", { class: "copy", type: "button", onclick: () => { items.forEach((s) => state.multi.add(s.id)); renderList(); renderMulti(); } }, "tout cocher"),
+        " · ", h("button", { class: "copy", type: "button", onclick: () => setMulti(false) }, "terminer la sélection")]
+      : [h("button", { class: "copy", type: "button", title: "Exporter plusieurs sessions d'un coup (un fichier par session)", onclick: () => setMulti(true) }, "sélection multiple")]));
+}
+
+function setMulti(on) {
+  state.multi = on ? new Set(state.selected ? [state.selected] : []) : null;
+  state.forceRunning = false;
+  renderList();
+  if (on) renderMulti();
+  else if (state.selected) selectSession(state.selected);
+  else renderEmptyDetail();
+}
+
+function toggleMulti(id) {
+  if (state.multi.has(id)) state.multi.delete(id);
+  else state.multi.add(id);
+  renderList();
+  renderMulti();
 }
 
 function renderEmptyDetail() {
@@ -393,28 +418,10 @@ function renderDetail(s, det) {
     pane.append(h("div", { class: "note info" }, "Session créée par claude -p ou le SDK : Claude Code ne l'affiche pas dans le picker claude -r. Elle se reprend avec claude --resume <id>."));
   }
 
-  const k = (det && det.kinds) || {};
-  const fh = k["file-history"], mem = k.memory;
-  const hist = det ? det.history : null;
-  const opts = {
-    fh: h("input", { type: "checkbox", checked: !det || !!fh, disabled: det ? !fh : false }),
-    mem: h("input", { type: "checkbox", checked: false, disabled: det ? !mem : false }),
-    hist: h("input", { type: "checkbox", checked: false, disabled: det ? !hist : false }),
-  };
-  pane.append(h("fieldset", {}, h("legend", {}, "Inclure"),
-    h("label", { class: "check" }, opts.fh, h("span", {}, h("span", { class: "lbl" }, "Sauvegardes du rewind"),
-      h("span", { class: "hint" }, det ? (fh ? `${fh.count} fichier(s), ${fmtSize(fh.size)} — pour pouvoir revenir en arrière sur l'autre machine` : "aucune pour cette session") : "…"))),
-    h("label", { class: "check" }, opts.mem, h("span", {}, h("span", { class: "lbl" }, "Mémoire du projet"),
-      h("span", { class: "hint" }, det ? (mem ? `${mem.count} fichier(s) — fusionnés sans rien écraser à l'import` : "pas de mémoire pour ce projet") : "…"))),
-    h("label", { class: "check" }, opts.hist, h("span", {}, h("span", { class: "lbl" }, "Historique des prompts"),
-      h("span", { class: "hint" }, det ? (hist ? `${hist} entrée(s) — retrouvables avec la flèche ↑` : "aucune entrée pour cette session") : "…")))));
-
-  const dest = h("input", { type: "text", class: "path", value: (state.info && state.info.export_dir) || "", spellcheck: false });
-  pane.append(h("div", {}, h("div", { class: "lbl" }, h("strong", {}, "Enregistrer dans")),
-    h("div", { class: "dest" }, dest, h("button", { class: "btn", type: "button", onclick: async () => {
-      const p = await pickPath({ mode: "dir", start: dest.value, title: "Dossier où enregistrer le fichier" });
-      if (p) dest.value = p;
-    } }, "Parcourir…"))));
+  const opts = exportOptions(det, false);
+  pane.append(opts.node);
+  const dest = destField("Dossier où enregistrer le fichier");
+  pane.append(dest.node);
 
   const result = h("div", {});
   const exportBtn = h("button", { class: "btn primary big", type: "button" }, "Exporter");
@@ -423,14 +430,15 @@ function renderDetail(s, det) {
       toast("Session en cours : faites /exit, ou cochez « Exporter quand même ».", true);
       return;
     }
+    let o;
+    try { o = opts.read(); } catch (e) { toast(e.message, true); return; }
     try {
-      const r = await api("/api/export", { method: "POST", body: {
-        id: s.id, out_dir: dest.value, file_history: opts.fh.checked, with_memory: opts.mem.checked,
-        with_history: opts.hist.checked, force_running: state.forceRunning,
-      } });
-      state.info.export_dir = dest.value;
+      const r = await api("/api/export", { method: "POST", body: Object.assign({
+        id: s.id, out_dir: dest.input.value, force_running: state.forceRunning }, o) });
+      rememberExport(dest.input.value, o);
       clear(result).append(h("div", { class: "note ok" },
         h("strong", {}, "Fichier créé : "), h("span", { class: "mono" }, r.name), " (", fmtSize(r.size), ")",
+        r.encrypted ? h("div", { class: "small mt4" }, "🔒 Protégé par phrase de passe : elle sera demandée à l'import.") : null,
         h("div", { class: "mono small mt4 break" }, r.path),
         h("div", { class: "row mt8" },
           h("button", { class: "btn small", type: "button", onclick: () => api("/api/open", { method: "POST", body: { path: r.path } }).catch((e) => toast(e.message, true)) }, "Ouvrir le dossier"),
@@ -444,21 +452,163 @@ function renderDetail(s, det) {
   dupBtn.onclick = () => duplicateDialog(s);
   const moveBtn = h("button", { class: "btn ghost", type: "button", title: "Rattacher cette session à un autre dossier de cette machine" }, "Déplacer vers un autre dossier…");
   moveBtn.onclick = () => relocate(s, moveBtn);
-  pane.append(h("div", { class: "actions" }, exportBtn, dupBtn, moveBtn));
+  pane.append(h("div", { class: "actions" }, exportBtn, dupBtn, moveBtn,
+    s.root && !s.running ? resumeButton(s.id, s.root, "btn ghost", "Reprendre dans Claude Code") : null));
   pane.append(h("p", { class: "muted small mt10" },
     "Le transcript contient tout ce qui est passé dans la session (sorties de commandes, fichiers lus…), y compris d'éventuels secrets : transférez-le par un canal de confiance."));
   pane.append(result);
+}
+
+// Options d'export (cases « Inclure » et protection par phrase de passe), préremplies avec
+// les derniers choix. multi : plusieurs sessions, sans le détail de chacune.
+function exportOptions(det, multi) {
+  const eo = (state.info && state.info.export_opts) || {};
+  const k = (det && det.kinds) || {};
+  const fh = k["file-history"], mem = k.memory;
+  const hist = det ? det.history : null;
+  const avail = (x) => multi || !det || !!x;
+  const opts = {
+    fh: h("input", { type: "checkbox", checked: eo.file_history !== false && avail(fh), disabled: !avail(fh) }),
+    mem: h("input", { type: "checkbox", checked: !!eo.with_memory && avail(mem), disabled: !avail(mem) }),
+    hist: h("input", { type: "checkbox", checked: !!eo.with_history && avail(hist), disabled: !avail(hist) }),
+    enc: h("input", { type: "checkbox", checked: !!eo.encrypt }),
+  };
+  const hint = (some, none, count) => (multi ? some : !det ? "…" : count ? none[0] : none[1]);
+  const pw1 = h("input", { type: "password", class: "path", placeholder: "Phrase de passe (8 caractères au moins)", autocomplete: "new-password" });
+  const pw2 = h("input", { type: "password", class: "path", placeholder: "La même, pour confirmer", autocomplete: "new-password" });
+  const pwBox = h("div", { class: "pw-box" }, pw1, pw2,
+    h("p", { class: "muted small mb0" }, "Elle sera demandée à l'import. Transmettez-la par un autre canal que le fichier : elle n'est enregistrée nulle part, et sans elle le fichier est illisible."));
+  pwBox.hidden = !opts.enc.checked;
+  opts.enc.onchange = () => { pwBox.hidden = !opts.enc.checked; if (opts.enc.checked) pw1.focus(); };
+  const node = h("div", {},
+    h("fieldset", {}, h("legend", {}, "Inclure"),
+      h("label", { class: "check" }, opts.fh, h("span", {}, h("span", { class: "lbl" }, "Sauvegardes du rewind"),
+        h("span", { class: "hint" }, hint("pour les sessions qui en ont — pour revenir en arrière sur l'autre machine",
+          [fh && `${fh.count} fichier(s), ${fmtSize(fh.size)} — pour pouvoir revenir en arrière sur l'autre machine`, "aucune pour cette session"], fh)))),
+      h("label", { class: "check" }, opts.mem, h("span", {}, h("span", { class: "lbl" }, "Mémoire du projet"),
+        h("span", { class: "hint" }, hint("fusionnée sans rien écraser à l'import",
+          [mem && `${mem.count} fichier(s) — fusionnés sans rien écraser à l'import`, "pas de mémoire pour ce projet"], mem)))),
+      h("label", { class: "check" }, opts.hist, h("span", {}, h("span", { class: "lbl" }, "Historique des prompts"),
+        h("span", { class: "hint" }, hint("retrouvable avec la flèche ↑",
+          [hist && `${hist} entrée(s) — retrouvables avec la flèche ↑`, "aucune entrée pour cette session"], hist))))),
+    h("fieldset", {}, h("legend", {}, "Sécurité"),
+      h("label", { class: "check" }, opts.enc, h("span", {}, h("span", { class: "lbl" }, "Protéger par une phrase de passe"),
+        h("span", { class: "hint" }, "Le fichier est chiffré : utile s'il passe par un cloud ou une clé USB. Le transcript peut contenir des secrets."))),
+      pwBox));
+  return {
+    node,
+    read() {
+      const o = { file_history: opts.fh.checked, with_memory: opts.mem.checked, with_history: opts.hist.checked };
+      if (opts.enc.checked) {
+        if (pw1.value.length < 8) { pw1.focus(); throw new Error("Phrase de passe trop courte : au moins 8 caractères."); }
+        if (pw1.value !== pw2.value) { pw2.focus(); throw new Error("Les deux phrases de passe diffèrent."); }
+        o.passphrase = pw1.value;
+      }
+      return o;
+    },
+  };
+}
+
+function destField(title) {
+  const input = h("input", { type: "text", class: "path", value: (state.info && state.info.export_dir) || "", spellcheck: false });
+  const node = h("div", {}, h("div", { class: "lbl" }, h("strong", {}, "Enregistrer dans")),
+    h("div", { class: "dest" }, input, h("button", { class: "btn", type: "button", onclick: async () => {
+      const p = await pickPath({ mode: "dir", start: input.value, title });
+      if (p) input.value = p;
+    } }, "Parcourir…")));
+  return { node, input };
+}
+
+function rememberExport(dir, o) {
+  state.info.export_dir = dir;
+  state.info.export_opts = { file_history: o.file_history, with_memory: o.with_memory, with_history: o.with_history, encrypt: !!o.passphrase };
+}
+
+function renderMulti() {
+  const pane = clear($("#detail"));
+  const sel = state.sessions.filter((s) => state.multi.has(s.id));
+  if (!sel.length) {
+    pane.append(h("div", { class: "empty big" }, h("div", { class: "empty-icon" }, "☑"),
+      h("p", {}, "Cochez les sessions à exporter."),
+      h("p", { class: "muted" }, "Chacune est enregistrée dans son propre fichier .CCTransfert, dans le même dossier.")));
+    return;
+  }
+  pane.append(h("div", { class: "detail-head" }, h("h2", {}, sel.length + (sel.length > 1 ? " sessions sélectionnées" : " session sélectionnée"))));
+  pane.append(h("ul", { class: "multi-list" }, sel.map((s) => h("li", {}, h("span", {}, s.title),
+    h("span", { class: "muted" }, " · " + (basename(s.root) || "?") + " · " + fmtSize(s.size)),
+    s.running ? h("span", { class: "badge run" }, " en cours") : null))));
+  const running = sel.filter((s) => s.running);
+  if (running.length) {
+    pane.append(h("div", { class: "note warn" },
+      h("strong", {}, running.length > 1 ? running.length + " sessions sont en cours. " : "Une session est en cours. "),
+      "Faites /exit dedans avant d'exporter, sinon la fin de la conversation manquera.",
+      h("label", { class: "check" }, h("input", { type: "checkbox", checked: state.forceRunning,
+        onchange: (e) => { state.forceRunning = e.target.checked; } }), h("span", {}, "Exporter quand même"))));
+  }
+  const opts = exportOptions(null, true);
+  pane.append(opts.node);
+  const dest = destField("Dossier où enregistrer les fichiers");
+  pane.append(dest.node);
+  const result = h("div", {});
+  const btn = h("button", { class: "btn primary big", type: "button" }, sel.length > 1 ? `Exporter les ${sel.length} sessions` : "Exporter la session");
+  btn.onclick = () => busy(btn, async () => {
+    if (running.length && !state.forceRunning) {
+      toast("Session en cours : faites /exit, ou cochez « Exporter quand même ».", true);
+      return;
+    }
+    let o;
+    try { o = opts.read(); } catch (e) { toast(e.message, true); return; }
+    try {
+      const r = await api("/api/export", { method: "POST", body: Object.assign({
+        ids: sel.map((s) => s.id), out_dir: dest.input.value, force_running: state.forceRunning }, o) });
+      rememberExport(dest.input.value, o);
+      const total = r.files.reduce((a, f) => a + f.size, 0);
+      clear(result).append(h("div", { class: "note ok" },
+        h("strong", {}, `${r.files.length} fichier(s) créé(s)`), " (", fmtSize(total), ") dans ", h("span", { class: "mono break" }, r.dir),
+        o.passphrase ? h("div", { class: "small mt4" }, "🔒 Tous protégés par la même phrase de passe.") : null,
+        h("ul", { class: "multi-list mt8" }, r.files.map((f) => h("li", { class: "mono small" }, f.name))),
+        h("div", { class: "row mt8" },
+          h("button", { class: "btn small", type: "button", onclick: () => api("/api/open", { method: "POST", body: { path: r.dir } }).catch((e) => toast(e.message, true)) }, "Ouvrir le dossier")),
+        h("p", { class: "small mt10 mb0" }, "Copiez ces fichiers sur l'autre machine ; l'onglet Importer accepte plusieurs fichiers à la fois.")));
+    } catch (e) {
+      clear(result).append(h("div", { class: "note danger" }, e.message));
+    }
+  });
+  const dupBtn = h("button", { class: "btn", type: "button", title: "Créer une copie indépendante de chaque session sur cette machine" }, "Dupliquer…");
+  dupBtn.onclick = () => duplicateDialog(sel);
+  pane.append(h("div", { class: "actions" }, btn, dupBtn), result);
+}
+
+// Ouvre un terminal dans le dossier du projet avec `claude --resume <id>`.
+function resumeButton(id, root, cls, label = "Ouvrir dans Claude Code") {
+  const b = h("button", { class: cls, type: "button", title: "Ouvre un terminal dans " + root + " et reprend la session" }, label);
+  b.onclick = () => busy(b, async () => {
+    try {
+      await api("/api/resume", { method: "POST", body: { id, path: root } });
+      toast("Session ouverte dans un nouveau terminal");
+    } catch (e) { toast(e.message, true); }
+  });
+  return b;
 }
 
 function defaultCopyTitle(t) {
   return (t.length > 60 ? t.slice(0, 59) + "…" : t) + " (copie)";
 }
 
-function duplicateDialog(s) {
+// Une session (s) ou plusieurs (tableau, depuis la sélection multiple).
+function duplicateDialog(arg) {
+  const list = Array.isArray(arg) ? arg : [arg];
+  const multi = list.length > 1;
+  const s = list[0];
   const dlg = $("#dup");
-  $("#dup-source").textContent = `Copie de « ${s.title} ». L'original n'est pas modifié ; la copie reçoit un nouvel ID et garde l'historique et le rewind.`;
+  $("#dup-head").textContent = multi ? `Dupliquer ${list.length} sessions` : "Dupliquer la session";
+  $("#dup-source").textContent = multi
+    ? `Les ${list.length} originaux ne sont pas modifiés ; chaque copie reçoit un nouvel ID, garde l'historique et le rewind, et prend l'intitulé de l'original suivi de « (copie) ».`
+    : `Copie de « ${s.title} ». L'original n'est pas modifié ; la copie reçoit un nouvel ID et garde l'historique et le rewind.`;
+  $("#dup-title-field").hidden = multi;
   $("#dup-title").value = defaultCopyTitle(s.title);
-  $("#dup-same").textContent = s.root || "?";
+  const roots = [...new Set(list.map((x) => x.root || "?"))];
+  $("#dup-same").textContent = multi ? (roots.length > 1 ? "Chaque copie à côté de son original (" + roots.length + " dossiers)" : roots[0]) : s.root || "?";
   const target = $("#dup-target"), browseBtn = $("#dup-browse"), note = clear($("#dup-note"));
   target.value = s.root ? s.root + "-copie" : "";
   const radios = dlg.querySelectorAll("input[name=dup-where]");
@@ -474,9 +624,11 @@ function duplicateDialog(s) {
     const p = await pickPath({ mode: "dir", start: target.value || s.root, title: "Dossier du projet pour la copie" });
     if (p) target.value = p;
   };
-  if (s.running) note.append(h("div", { class: "note warn" }, "Session en cours : la copie s'arrêtera au dernier message enregistré."));
+  if (list.some((x) => x.running)) note.append(h("div", { class: "note warn" }, multi
+    ? "Certaines sessions sont en cours : leur copie s'arrêtera au dernier message enregistré."
+    : "Session en cours : la copie s'arrêtera au dernier message enregistré."));
   const ok = $("#dup-ok");
-  ok.onclick = () => busy(ok, async () => {
+  ok.onclick = () => busy(ok, multi ? () => duplicateMany(list, radios, target, note, dlg) : async () => {
     const title = $("#dup-title").value.trim();
     if (!title) { clear(note).append(h("div", { class: "note danger" }, "Donnez un intitulé à la copie.")); return; }
     const body = { id: s.id, title, target: radios[1].checked ? target.value.trim() : "" };
@@ -497,6 +649,25 @@ function duplicateDialog(s) {
   });
   dlg.showModal();
   $("#dup-title").select();
+}
+
+async function duplicateMany(list, radios, target, note, dlg) {
+  const body = { items: list.map((x) => ({ id: x.id, title: defaultCopyTitle(x.title) })),
+    target: radios[1].checked ? target.value.trim() : "" };
+  if (radios[1].checked && !body.target) { clear(note).append(h("div", { class: "note danger" }, "Indiquez le dossier des copies.")); return; }
+  try {
+    const r = await api("/api/duplicate", { method: "POST", body });
+    dlg.close();
+    toast(`${r.results.length} copies créées`);
+    state.details = {};
+    await loadSessions();
+    state.multi = new Set(r.results.map((x) => x.new_id));  // les copies restent cochées
+    if (body.target) { state.project = r.results[0].target_root; renderProjectSelect(); }
+    renderList();
+    renderMulti();
+  } catch (e) {
+    clear(note).append(h("div", { class: "note danger" }, e.message));
+  }
 }
 
 async function relocate(s, btn) {
@@ -544,22 +715,78 @@ function initImport() {
   dz.addEventListener("drop", (e) => {
     e.preventDefault();
     dz.classList.remove("over");
-    const f = e.dataTransfer.files && e.dataTransfer.files[0];
-    if (f) uploadFile(f);
+    openFiles(e.dataTransfer.files);
   });
   // Déposer un fichier n'importe où dans la fenêtre ouvre l'onglet Importer.
   document.addEventListener("dragover", (e) => e.preventDefault());
   document.addEventListener("drop", (e) => {
     e.preventDefault();
-    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (f) { showTab("import"); uploadFile(f); }
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) { showTab("import"); openFiles(e.dataTransfer.files); }
   });
   $("#pick-upload").onclick = () => $("#file-input").click();
-  $("#file-input").onchange = (e) => { const f = e.target.files[0]; if (f) uploadFile(f); e.target.value = ""; };
+  $("#file-input").onchange = (e) => { openFiles(e.target.files); e.target.value = ""; };
   $("#pick-disk").onclick = async () => {
     const p = await pickPath({ mode: "file", start: (state.info && state.info.export_dir) || "" });
     if (p) openBundle(p);
   };
+}
+
+// Plusieurs fichiers : le premier s'ouvre, les autres attendent leur tour (un import à la fois,
+// chacun avec son dossier cible et ses options).
+function openFiles(list) {
+  const files = Array.from(list || []);
+  if (!files.length) return;
+  state.queue = files.slice(1).map((file) => ({ file }));
+  renderQueue();
+  uploadFile(files[0]);
+}
+
+function renderQueue() {
+  const q = clear($("#import-queue"));
+  q.hidden = !state.queue.length;
+  if (!state.queue.length) return;
+  const names = state.queue.map((x) => (x.file ? x.file.name : basename(x.path)));
+  q.append(h("span", { class: "grow" }, h("strong", {}, `${names.length} autre(s) fichier(s) en attente : `), names.join(", ")),
+    h("button", { class: "btn small primary", type: "button", onclick: nextInQueue }, "Fichier suivant"),
+    h("button", { class: "btn small ghost", type: "button", onclick: () => { state.queue = []; renderQueue(); } }, "Vider la liste"));
+}
+
+function nextInQueue() {
+  const x = state.queue.shift();
+  renderQueue();
+  if (!x) return;
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (x.file) uploadFile(x.file);
+  else openBundle(x.path);
+}
+
+// Fichier protégé : demander la phrase de passe, puis le rouvrir déchiffré.
+function askPassphrase(e) {
+  const d = e.data || {};
+  const input = h("input", { type: "password", class: "path", placeholder: "Phrase de passe", autocomplete: "off" });
+  const go = async () => {
+    if (!input.value) { input.focus(); return; }
+    const pw = input.value;
+    setLoading("Déchiffrement de " + d.name + "…");
+    try {
+      setBundle(await api("/api/bundle", { method: "POST", body: { path: d.path, passphrase: pw } }));
+    } catch (err) {
+      if (err.code === "bad_passphrase" || err.code === "passphrase") askPassphrase(err);
+      else showOpenError(err);
+    }
+  };
+  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); go(); } });
+  clear($("#import-flow")).append(h("div", { class: "panel card" },
+    h("h3", { class: "mt0" }, "🔒 " + d.name + " est protégé"),
+    h("p", {}, "Saisissez la phrase de passe choisie à l'export."),
+    e.code === "bad_passphrase" ? h("div", { class: "note danger" }, "Phrase de passe incorrecte, ou fichier modifié depuis l'export.") : null,
+    h("div", { class: "dest" }, input, h("button", { class: "btn primary", type: "button", onclick: go }, "Ouvrir"))));
+  input.focus();
+}
+
+function showOpenError(e) {
+  if (e.code === "passphrase" || e.code === "bad_passphrase") { askPassphrase(e); return; }
+  clear($("#import-flow")).append(h("div", { class: "note danger" }, "Fichier refusé : " + e.message));
 }
 
 function setLoading(msg) {
@@ -572,7 +799,7 @@ async function uploadFile(f) {
     const b = await api("/api/upload", { method: "POST", raw: f, headers: { "X-Filename": encodeURIComponent(f.name) } });
     setBundle(b);
   } catch (e) {
-    clear($("#import-flow")).append(h("div", { class: "note danger" }, "Fichier refusé : " + e.message));
+    showOpenError(e);
   }
 }
 
@@ -581,7 +808,7 @@ async function openBundle(path) {
   try {
     setBundle(await api("/api/bundle", { method: "POST", body: { path } }));
   } catch (e) {
-    clear($("#import-flow")).append(h("div", { class: "note danger" }, "Fichier refusé : " + e.message));
+    showOpenError(e);
   }
 }
 
@@ -804,6 +1031,7 @@ function renderResult(r, box) {
         h("li", {}, "Au premier lancement, Claude Code demandera de faire confiance au dossier."),
         h("li", {}, "Les serveurs MCP, settings et identifiants ne sont pas transférés.")),
       h("div", { class: "row center mt14" },
+        resumeButton(r.new_id, r.target_root, "btn primary"),
         h("button", { class: "btn", type: "button", onclick: () => api("/api/open", { method: "POST", body: { path: r.target_root } }).catch((e) => toast(e.message, true)) }, "Ouvrir le dossier"),
         h("button", { class: "btn danger", type: "button", onclick: () => undoLast() }, "Annuler cet import"))),
     h("details", {}, h("summary", {}, "Détails de la réécriture"), reportBlocks(r))));
@@ -912,15 +1140,35 @@ async function loadDoctor() {
 }
 
 // ===================================================================================
-// Réglages : raccourcis et mises à jour
+// Réglages : apparence, raccourcis, fichiers, sauvegardes, mises à jour
 // ===================================================================================
+function applyTheme(theme) {
+  if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+  else delete document.documentElement.dataset.theme;
+}
+
+function settingSelect(label, hint, value, choices, onchange) {
+  const sel = h("select", { onchange: (e) => onchange(e.target.value, e.target) },
+    choices.map(([v, t]) => h("option", { value: v, selected: String(v) === String(value) }, t)));
+  return h("div", { class: "setting-row" }, h("span", {}, h("span", { class: "lbl" }, label), h("span", { class: "hint" }, hint)), sel);
+}
+
 async function loadSettings() {
   const box = $("#settings");
-  let sc, upd;
+  let sc, upd, bk;
   try {
-    [sc, upd] = await Promise.all([api("/api/shortcuts"), api("/api/update")]);
+    [sc, upd, bk] = await Promise.all([api("/api/shortcuts"), api("/api/update"), api("/api/backups")]);
   } catch (e) { clear(box).append(h("div", { class: "note danger" }, e.message)); return; }
-  clear(box).append(h("h2", {}, "Réglages"), h("p", { class: "muted" }, "Raccourcis pour lancer CCTransfert, et mises à jour."));
+  clear(box).append(h("h2", {}, "Réglages"), h("p", { class: "muted" }, "Apparence, raccourcis, sauvegardes et mises à jour. Les options d'export reprennent automatiquement vos derniers choix."));
+
+  // Apparence
+  box.append(h("div", { class: "panel settings-card" }, h("h3", {}, "Apparence"),
+    settingSelect("Thème", "« Système » suit le réglage clair ou sombre de l'ordinateur.", (state.info && state.info.theme) || "system",
+      [["system", "Système"], ["light", "Clair"], ["dark", "Sombre"]], async (v) => {
+        applyTheme(v);
+        state.info.theme = v;
+        try { await api("/api/prefs", { method: "POST", body: { theme: v } }); } catch (e) { toast(e.message, true); }
+      })));
 
   // Raccourcis
   const card = h("div", { class: "panel settings-card" }, h("h3", {}, "Raccourcis"));
@@ -932,7 +1180,8 @@ async function loadSettings() {
         e.target.disabled = true;
         try {
           const r = await api("/api/shortcuts", { method: "POST", body: { [key]: e.target.checked } });
-          toast(e.target.checked ? "Raccourci ajouté" : "Raccourci retiré");
+          toast(key === "assoc" ? (e.target.checked ? "Fichiers .CCTransfert associés" : "Association retirée")
+            : e.target.checked ? "Raccourci ajouté" : "Raccourci retiré");
           Object.assign(sc, r);
         } catch (err) { toast(err.message, true); e.target.checked = !e.target.checked; }
         e.target.disabled = false;
@@ -940,10 +1189,49 @@ async function loadSettings() {
       h("span", {}, h("span", { class: "lbl" }, label), h("span", { class: "hint" }, hint)));
     card.append(
       toggle("desktop", "Icône sur le bureau", sc.desktop_available ? "Double-clic pour ouvrir CCTransfert." : "Dossier du bureau introuvable.", !sc.desktop_available),
-      toggle("menu", "Raccourci dans le " + sc.menu_label, "Retrouvez CCTransfert en tapant son nom dans le " + sc.menu_label + ".", false));
+      toggle("menu", "Raccourci dans le " + sc.menu_label, "Retrouvez CCTransfert en tapant son nom dans le " + sc.menu_label + ".", false),
+      toggle("assoc", "Ouvrir les fichiers .CCTransfert avec CCTransfert", "Un double-clic sur un fichier reçu l'ouvre directement dans l'onglet Importer.", false));
     if (sc.frozen) card.append(h("p", { class: "muted small" }, "CCTransfert est copié dans ", h("span", { class: "mono" }, sc.install_dir), " pour que les raccourcis restent valides même si le fichier téléchargé est supprimé."));
   }
   box.append(card);
+
+  // Sauvegardes des imports
+  const bkInfo = h("p", {});
+  const showBk = (b) => {
+    clear(bkInfo).append(b.count ? `${b.count} import(s) gardé(s), ${fmtSize(b.size)} — ` : "Aucune sauvegarde pour l'instant — ",
+      h("span", { class: "mono small" }, b.dir));
+  };
+  showBk(bk);
+  const clearBtn = h("button", { class: "btn danger", type: "button", disabled: !bk.count }, "Vider l'historique et les sauvegardes…");
+  clearBtn.onclick = async () => {
+    const ok = await confirmModal({
+      title: "Vider l'historique et les sauvegardes ?",
+      body: [`Les ${bk.count} import(s) de l'onglet Historique et leurs sauvegardes (${fmtSize(bk.size)}) seront supprimés définitivement.`,
+        "Le dernier import ne pourra plus être annulé. Les sessions importées restent en place."],
+      ok: "Vider", danger: true,
+    });
+    if (!ok) return;
+    try {
+      bk = await api("/api/backups/clear", { method: "POST", body: {} });
+      showBk(bk);
+      clearBtn.disabled = true;
+      toast(`${bk.removed} import(s) supprimé(s) de l'historique`);
+    } catch (e) { toast(e.message, true); }
+  };
+  box.append(h("div", { class: "panel settings-card" }, h("h3", {}, "Historique et sauvegardes"),
+    h("p", { class: "muted small" }, "Avant de remplacer une session, l'import en garde une copie pour pouvoir l'annuler."),
+    bkInfo,
+    settingSelect("Garder", "Les imports plus anciens et leurs sauvegardes sont supprimés automatiquement.", bk.keep || "all",
+      [["all", "tous les imports"], [50, "les 50 derniers"], [20, "les 20 derniers"], [10, "les 10 derniers"], [5, "les 5 derniers"]],
+      async (v) => {
+        try {
+          bk = await api("/api/backups", { method: "POST", body: { keep: v === "all" ? null : Number(v) } });
+          showBk(bk);
+          clearBtn.disabled = !bk.count;
+          if (bk.removed) toast(`${bk.removed} ancien(s) import(s) supprimé(s)`);
+        } catch (e) { toast(e.message, true); }
+      }),
+    h("div", { class: "actions" }, clearBtn)));
 
   // Mises à jour
   const status = h("div", {});
@@ -967,6 +1255,15 @@ async function loadSettings() {
         api("/api/update/settings", { method: "POST", body: { auto_check: e.target.checked } }).catch((err) => toast(err.message, true)) }),
       h("span", {}, h("span", { class: "lbl" }, "Vérifier automatiquement au démarrage"),
         h("span", { class: "hint" }, "Au plus une fois par jour, auprès de GitHub ; rien d'autre n'est envoyé."))),
+    h("label", { class: "check" },
+      h("input", { type: "checkbox", checked: upd.channel === "beta", onchange: async (e) => {
+        try {
+          await api("/api/update/settings", { method: "POST", body: { channel: e.target.checked ? "beta" : "stable" } });
+          showStatus(await api("/api/update?force=1"));
+        } catch (err) { toast(err.message, true); }
+      } }),
+      h("span", {}, h("span", { class: "lbl" }, "Recevoir les versions de test"),
+        h("span", { class: "hint" }, "Les pré-versions (bêta) arrivent avant la version finale ; elles peuvent contenir des défauts."))),
     h("div", { class: "actions" }, checkBtn), status));
   if (upd.latest) showStatus(upd);
 }
@@ -983,21 +1280,23 @@ async function offerShortcuts() {
   };
   const [desk, deskRow] = box("Icône sur le bureau", sc.desktop_available ? "Double-clic pour ouvrir CCTransfert." : "Dossier du bureau introuvable.", sc.desktop_available, !sc.desktop_available);
   const [menu, menuRow] = box("Raccourci dans le " + sc.menu_label, "Retrouvez CCTransfert en tapant son nom dans le " + sc.menu_label + ".", true, false);
+  const [assoc, assocRow] = box("Ouvrir les fichiers .CCTransfert avec CCTransfert", "Un double-clic sur un fichier reçu l'ouvre dans l'onglet Importer.", true, false);
   const ok = await confirmModal({
     title: "Ajouter CCTransfert à votre ordinateur ?",
-    body: ["Pour le lancer plus facilement la prochaine fois :", deskRow, menuRow,
+    body: ["Pour le lancer plus facilement la prochaine fois :", deskRow, menuRow, assocRow,
       h("p", { class: "muted small" }, "Vous pourrez les ajouter ou les retirer à tout moment dans l'onglet Réglages.")],
     ok: "Ajouter", cancel: "Non merci",
   });
-  const want = { desktop: ok && desk.checked && !desk.disabled, menu: ok && menu.checked };
-  if (!want.desktop && !want.menu) {
+  const want = { desktop: ok && desk.checked && !desk.disabled, menu: ok && menu.checked, assoc: ok && assoc.checked };
+  if (!want.desktop && !want.menu && !want.assoc) {
     api("/api/shortcuts/offered", { method: "POST", body: {} }).catch(() => {});
     if (ok) toast("Aucun raccourci ajouté ; ils restent disponibles dans Réglages.");
     return;
   }
   try {
-    await api("/api/shortcuts", { method: "POST", body: { desktop: want.desktop, menu: want.menu } });
-    toast(want.desktop && want.menu ? "Icône et raccourci ajoutés" : want.desktop ? "Icône ajoutée sur le bureau" : "Raccourci ajouté au " + sc.menu_label);
+    await api("/api/shortcuts", { method: "POST", body: want });
+    const done = [want.desktop && "icône sur le bureau", want.menu && "raccourci dans le " + sc.menu_label, want.assoc && "fichiers .CCTransfert associés"].filter(Boolean);
+    toast("Ajouté : " + done.join(", "));
   } catch (e) { toast(e.message, true); }
 }
 

@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -171,3 +172,119 @@ def test_raccourcis_proposes_une_seule_fois(gui, tmp_path, monkeypatch):
     assert code == 200 and st["desktop"] and st["menu"]
     os.remove(shortcuts._state_path())
     assert call("/api/shortcuts")[1]["first_run_offer"] is False  # déjà des raccourcis : rien à proposer
+
+
+def test_export_multiple_protege_et_options_memorisees(gui, tmp_path):
+    call = gui["call"]
+    out_dir = str(tmp_path / "exports")
+    st, err = call("/api/export", {"ids": [SID], "out_dir": out_dir, "passphrase": "court"})
+    assert st == 400  # phrase trop courte
+    st, ex = call("/api/export", {"ids": [SID], "out_dir": out_dir, "passphrase": "phrase solide",
+                                  "with_memory": True, "file_history": False})
+    assert st == 200 and ex["dir"] == os.path.abspath(out_dir) and len(ex["files"]) == 1 and ex["files"][0]["encrypted"]
+    path = ex["files"][0]["path"]
+    st, s = call("/api/state")
+    assert s["export_opts"] == {"file_history": False, "with_memory": True, "with_history": False, "encrypt": True}
+
+    st, err = call("/api/bundle", {"path": path})
+    assert st == 422 and err["code"] == "passphrase" and err["path"] == path
+    st, err = call("/api/bundle", {"path": path, "passphrase": "mauvaise phrase"})
+    assert st == 422 and err["code"] == "bad_passphrase"
+    st, b = call("/api/bundle", {"path": path, "passphrase": "phrase solide"})
+    assert st == 200 and b["encrypted"] and b["name"] == os.path.basename(path) and b["path"] != path
+    target = str(gui["home"] / "Autre" / "MonProjet")
+    st, pre = call("/api/preview", {"path": b["path"], "target": target, "new_id": True})
+    assert st == 200 and pre["dry_run"]
+
+
+def test_sauvegardes_theme_et_reprise(gui, tmp_path, monkeypatch):
+    from cctransfert.gui import server as srv
+
+    call = gui["call"]
+    st, ex = call("/api/export", {"id": SID, "out_dir": str(tmp_path / "e")})
+    for i in range(3):
+        target = str(gui["home"] / "Copie{}".format(i) / "MonProjet")
+        assert call("/api/import", {"path": ex["path"], "target": target, "new_id": True})[0] == 200
+    st, bk = call("/api/backups")
+    assert bk["count"] == 3 and bk["keep"] is None
+    st, bk = call("/api/backups", {"keep": 2})
+    assert bk["count"] == 2 and bk["removed"] == 1 and bk["keep"] == 2
+    assert call("/api/backups", {"keep": 0})[0] == 400
+    st, bk = call("/api/backups/clear", {})
+    assert bk["count"] == 0 and call("/api/journals")[1]["journals"] == []
+
+    assert call("/api/prefs", {"theme": "rose"})[0] == 400
+    assert call("/api/prefs", {"theme": "dark"})[1] == {"theme": "dark"}
+    with urllib.request.urlopen(gui["base"] + "/cctransfert/", timeout=10) as r:
+        assert b'<html lang="fr" data-theme="dark">' in r.read()
+    assert call("/api/state")[1]["theme"] == "dark"
+
+    launched = []
+    monkeypatch.setattr(srv, "find_claude", lambda: ("/bin/claude", "PATH"))
+    monkeypatch.setattr(srv, "open_in_terminal", lambda cwd, argv: launched.append((cwd, argv)) or "xterm")
+    assert call("/api/resume", {"id": "pas-un-id", "path": gui["root"]})[0] == 400
+    st, r = call("/api/resume", {"id": SID, "path": gui["root"]})
+    assert st == 200 and launched == [(gui["root"], ["/bin/claude", "--resume", SID])]
+    monkeypatch.setattr(srv, "find_claude", lambda: (None, None))
+    assert call("/api/resume", {"id": SID, "path": gui["root"]})[1]["code"] == "no_claude"
+
+
+def test_association_proposee_au_premier_lancement(gui, monkeypatch):
+    from cctransfert.gui import shortcuts
+
+    state = {"assoc": False}
+    monkeypatch.setattr(shortcuts, "assoc_status", lambda: state["assoc"])
+    monkeypatch.setattr(shortcuts, "set_association", lambda on: state.update(assoc=on))
+    monkeypatch.setattr(shortcuts, "_paths", lambda: {"desktop": None, "menu": os.path.join(str(gui["home"]), "nope.lnk")})
+    call = gui["call"]
+    assert call("/api/shortcuts")[1]["first_run_offer"] is True
+    st, r = call("/api/shortcuts", {"assoc": True})
+    assert st == 200 and r["assoc"] is True and state["assoc"] is True
+    os.remove(shortcuts._state_path())
+    assert call("/api/shortcuts")[1]["first_run_offer"] is False  # déjà associé : rien à proposer
+
+
+def test_dupliquer_plusieurs_sessions(gui):
+    call = gui["call"]
+    assert call("/api/duplicate", {"items": []})[0] == 400
+    assert call("/api/duplicate", {"items": [{"id": SID}, {"id": "inconnu"}]})[0] == 404  # rien n'est copié
+    assert len(call("/api/sessions")[1]["sessions"]) == 1
+    target = str(gui["home"] / "Copies")
+    st, r = call("/api/duplicate", {"items": [{"id": SID, "title": "A (copie)"}, {"id": SID, "title": "B (copie)"}],
+                                    "target": target})
+    assert st == 200 and len(r["results"]) == 2
+    ids = {x["new_id"] for x in r["results"]}
+    assert len(ids) == 2 and SID not in ids and all(x["target_root"] == os.path.realpath(target) for x in r["results"])
+    titles = {s["title"] for s in call("/api/sessions")[1]["sessions"]}
+    assert {"A (copie)", "B (copie)", "Mon titre é"} <= titles
+
+
+@pytest.mark.skipif(os.name == "nt" or sys.platform == "darwin", reason="raccourcis .desktop : Linux seulement")
+def test_raccourcis_linux(tmp_path, monkeypatch):
+    from cctransfert.gui import shortcuts
+
+    home = tmp_path / "home"
+    (home / "Bureau").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(shortcuts.subprocess, "run", lambda *a, **k: None)  # gio, update-*-database, xdg-mime
+    st = shortcuts.status()
+    assert st["supported"] and st["menu_label"] == "menu des applications" and shortcuts.first_run_offer(st)
+    created, _ = shortcuts.set_shortcuts(desktop=True, menu=True)
+    shortcuts.set_association(True)
+    menu = home / ".local" / "share" / "applications" / "cctransfert.desktop"
+    desk = home / "Bureau" / "cctransfert.desktop"
+    assert sorted(created) == sorted([str(menu), str(desk)])
+    for f in (menu, desk):
+        text = f.read_text(encoding="utf-8")
+        assert os.access(str(f), os.X_OK) and "Exec=" in text and "gui %f" in text and "Terminal=false" in text
+    opener = (home / ".local" / "share" / "applications" / "cctransfert-open.desktop").read_text(encoding="utf-8")
+    assert "MimeType=application/x-cctransfert;" in opener and "NoDisplay=true" in opener
+    assert "*.CCTransfert" in (home / ".local" / "share" / "mime" / "packages" / "cctransfert.xml").read_text(encoding="utf-8")
+    st = shortcuts.status()
+    assert st["desktop"] and st["menu"] and st["assoc"] and not shortcuts.first_run_offer(st)
+    icon = home / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "cctransfert.svg"
+    shortcuts.set_shortcuts(desktop=False, menu=False)
+    assert icon.is_file()  # encore utile à l'association
+    shortcuts.set_association(False)
+    assert not icon.is_file() and not shortcuts.status()["assoc"]

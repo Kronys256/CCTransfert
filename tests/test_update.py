@@ -132,3 +132,37 @@ def test_api_relance_avec_le_fichier_ouvert(fake_github, monkeypatch, tmp_path):
         httpd.shutdown()
         httpd.server_close()
         app.cleanup()
+
+
+def test_canal_beta_et_preversions(monkeypatch):
+    releases = [{"tag_name": "v9.9.0", "prerelease": False, "assets": []},
+                {"tag_name": "v10.0.0-beta.2", "prerelease": True, "assets": []},
+                {"tag_name": "v10.0.0-beta.1", "prerelease": True, "assets": []},
+                {"tag_name": "v11.0.0", "draft": True, "assets": []}]
+
+    class R:
+        def __init__(self, data):
+            self.data = data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def read(self, *a):
+            return json.dumps(self.data).encode()
+
+    def fake_urlopen(req, timeout=None):
+        url = req.full_url
+        return R(releases if url.endswith("/releases?per_page=30") else releases[0])
+
+    monkeypatch.setattr(up.urllib.request, "urlopen", fake_urlopen)
+    assert up.latest_release(channel="stable")["version"] == "9.9.0"
+    beta = up.latest_release(channel="beta")
+    assert beta["version"] == "10.0.0-beta.2" and beta["prerelease"]  # brouillon ignoré
+    assert up.check(force=True)["latest"]["version"] == "9.9.0"
+    up.save_state(channel="beta")
+    r = up.check()  # changement de canal : le cache du canal stable n'est pas réutilisé
+    assert r["channel"] == "beta" and r["latest"]["version"] == "10.0.0-beta.2" and r["available"]
+    assert up.is_newer("1.3.0", "1.3.0-rc.1") and not up.is_newer("1.3.0-beta.1", "1.3.0")

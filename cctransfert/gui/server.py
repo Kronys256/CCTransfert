@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -33,12 +34,13 @@ from .. import paths as P
 from ..bundle import BundleError, BundleReader
 from ..exporter import collect, default_name, export_session, full_scan, git_info, history_lines
 from ..importer import (
-    ImportError_, ImportOptions, duplicate_session, import_bundle, last_journal, list_journals,
-    recalled_mapping, relocate_session, remember_mapping, tool_home, undo, undo_check,
+    ImportError_, ImportOptions, backups_usage, duplicate_session, import_bundle, last_journal, list_journals,
+    prune_journals, recalled_mapping, relocate_session, remember_mapping, tool_home, undo, undo_check,
 )
+from .. import crypto
 from .. import update as up
 from ..jsonio import write_json_atomic
-from ..profile import local_profile
+from ..profile import find_claude, local_profile
 from ..slug import is_session_id
 from ..store import (
     SDK_ENTRYPOINTS, find_session_files, list_sessions, running_sessions, summarize,
@@ -51,6 +53,9 @@ CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; c
 PING_TIMEOUT = 150  # s sans battement de cœur avant arrêt (Chrome ralentit les onglets cachés à 1/min)
 FIRST_PING_TIMEOUT = 120  # s pour que la fenêtre ouverte au lancement se connecte
 BYE_GRACE = 5  # s après fermeture de la page (laisse le temps à un rechargement)
+
+
+EXPORT_DEFAULTS = {"file_history": True, "with_memory": False, "with_history": False, "encrypt": False}
 
 
 class ApiError(Exception):
@@ -163,6 +168,36 @@ def open_in_file_manager(path):
         subprocess.Popen(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+LINUX_TERMINALS = (  # (exécutable, arguments avant la commande)
+    ("x-terminal-emulator", ["-e"]), ("gnome-terminal", ["--"]), ("konsole", ["-e"]), ("xfce4-terminal", ["-x"]),
+    ("mate-terminal", ["-x"]), ("tilix", ["-e"]), ("kitty", []), ("alacritty", ["-e"]), ("wezterm", ["start", "--"]),
+    ("xterm", ["-e"]),
+)
+
+
+def open_in_terminal(cwd, argv):
+    """Lance `argv` dans un nouveau terminal ouvert sur `cwd`, qui reste ouvert ensuite.
+    Renvoie le nom du terminal utilisé."""
+    if sys.platform.startswith("win"):
+        # Nouvelle console (Windows Terminal si c'est le terminal par défaut) ; cmd /k la garde ouverte.
+        subprocess.Popen(["cmd", "/k"] + argv, cwd=cwd, creationflags=0x00000010)  # CREATE_NEW_CONSOLE
+        return "cmd"
+    line = " ".join(shlex.quote(a) for a in argv)
+    if sys.platform == "darwin":
+        script = "cd {} && {}".format(shlex.quote(cwd), line).replace("\\", "\\\\").replace('"', '\\"')
+        subprocess.Popen(["osascript", "-e", 'tell application "Terminal" to do script "{}"'.format(script),
+                          "-e", 'tell application "Terminal" to activate'])
+        return "Terminal"
+    shell_cmd = ["sh", "-c", line + '; exec "${SHELL:-sh}"']
+    for name, pre in LINUX_TERMINALS:
+        exe = shutil.which(name)
+        if exe:
+            subprocess.Popen([exe] + pre + shell_cmd, cwd=cwd, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            return name
+    raise OSError("aucun terminal trouvé (gnome-terminal, konsole, xterm…)")
+
+
 # -- application --------------------------------------------------------------------------
 
 
@@ -216,6 +251,8 @@ class App:
                 "home": p.home, "config_dir": p.config_dir, "claude_version": p.claude_version,
                 "style": p.style, "sep": "\\" if p.style == P.WINDOWS else "/",
                 "export_dir": self.prefs().get("export_dir") or _downloads_dir(),
+                "export_opts": dict(EXPORT_DEFAULTS, **(self.prefs().get("export_opts") or {})),
+                "theme": self.prefs().get("theme") or "system",
                 "cwd": os.path.realpath(p.cwd) if p.cwd else None,
                 "windows": len(self.pages),
                 "preload": self.preload}
@@ -243,11 +280,30 @@ class App:
         return d
 
     def api_export(self, q, body):
-        info = self.find(body.get("id", ""))
-        if info.running and not body.get("force_running"):
-            raise ApiError("la session est en cours", 409, "running", {"pid": info.running.get("pid")})
+        ids = body.get("ids") if isinstance(body.get("ids"), list) else [body.get("id", "")]
+        if not ids or not all(isinstance(i, str) and i for i in ids):
+            raise ApiError("aucune session choisie")
+        infos = [self.find(i) for i in ids]
+        running = [i for i in infos if i.running]
+        if running and not body.get("force_running"):
+            raise ApiError("session en cours" if len(running) == 1 else "{} sessions en cours".format(len(running)),
+                           409, "running", {"pid": running[0].running.get("pid"), "ids": [i.sid for i in running]})
+        pw = body.get("passphrase") or None
+        if pw is not None and (not isinstance(pw, str) or len(pw) < 8):
+            raise ApiError("phrase de passe trop courte : au moins 8 caractères")
         out_dir = os.path.abspath(os.path.expanduser(body.get("out_dir") or _downloads_dir()))
         os.makedirs(out_dir, exist_ok=True)
+        opts = {"file_history": body.get("file_history", True) is not False,
+                "with_memory": bool(body.get("with_memory")), "with_history": bool(body.get("with_history")),
+                "encrypt": pw is not None}
+        files = [self._export_one(info, out_dir, opts, pw) for info in infos]
+        self.save_pref("export_dir", out_dir)
+        self.save_pref("export_opts", opts)
+        if isinstance(body.get("ids"), list):
+            return {"files": files, "dir": out_dir}
+        return files[0]
+
+    def _export_one(self, info, out_dir, opts, pw):
         name = default_name(info, info.root, self.profile.style)
         out = os.path.join(out_dir, name)
         n = 2
@@ -256,17 +312,33 @@ class App:
             out = os.path.join(out_dir, "{} ({}).CCTransfert".format(stem, n))
             n += 1
         with self.write_lock:
-            m = export_session(self.profile, info, out, with_memory=bool(body.get("with_memory")),
-                               with_file_history=body.get("file_history", True) is not False,
-                               with_history=bool(body.get("with_history")))
-        self.save_pref("export_dir", out_dir)
+            m = export_session(self.profile, info, out, with_memory=opts["with_memory"],
+                               with_file_history=opts["file_history"], with_history=opts["with_history"])
+            if pw:
+                crypto.encrypt_file(out, out + ".chiffre", pw)
+                os.replace(out + ".chiffre", out)
         return {"path": out, "name": os.path.basename(out), "size": os.path.getsize(out),
-                "files": len(m.get("files", []))}
+                "files": len(m.get("files", [])), "id": info.sid, "title": info.display_title,
+                "encrypted": bool(pw)}
 
-    def _open_bundle(self, path):
+    def _open_bundle(self, path, passphrase=None):
         path = os.path.abspath(os.path.expanduser(path))
         if not os.path.isfile(path):
             raise ApiError("fichier introuvable : {}".format(path), 404)
+        if crypto.is_encrypted(path):
+            if not passphrase:
+                raise ApiError("ce fichier est protégé par une phrase de passe", 422, "passphrase",
+                               {"path": path, "name": os.path.basename(path)})
+            os.makedirs(self.uploads, exist_ok=True)
+            try:  # copie déchiffrée dans le dossier temporaire de l'interface (effacé à la fermeture)
+                plain = crypto.decrypt_to_temp(path, passphrase, self.uploads)
+            except crypto.BadPassphrase as e:
+                raise ApiError(str(e), 422, "bad_passphrase", {"path": path, "name": os.path.basename(path)})
+            except crypto.CryptoError as e:
+                raise ApiError(str(e), 422, "corrupt")
+            d = self._open_bundle(plain)
+            d.update(name=os.path.basename(path), size=os.path.getsize(path), encrypted=True, original=path)
+            return d
         with BundleReader(path) as rd:
             try:
                 rd.verify()
@@ -277,7 +349,7 @@ class App:
             return bundle_dict(path, rd, verified, self.profile, roots)
 
     def api_bundle(self, q, body):
-        return self._open_bundle(body.get("path", ""))
+        return self._open_bundle(body.get("path", ""), body.get("passphrase"))
 
     def upload(self, handler):
         name = os.path.basename(unquote(handler.headers.get("X-Filename") or "") or "bundle.CCTransfert")
@@ -329,6 +401,7 @@ class App:
                 m = rd.manifest
         if not dry:
             remember_mapping(m["source"], res.target_root)
+            self.prune_backups()
         d = result_dict(res, (m.get("session") or {}).get("entrypoint"))
         d["dry_run"] = dry
         d["target_exists"] = os.path.isdir(opts.target_root)
@@ -354,9 +427,35 @@ class App:
         d["dry_run"] = dry
         return d
 
+    def api_resume(self, q, body):
+        """Ouvre un terminal dans le dossier du projet et y reprend la session."""
+        sid, root = body.get("id") or "", body.get("path") or ""
+        if not is_session_id(sid):
+            raise ApiError("identifiant de session invalide")
+        if not os.path.isdir(root):
+            raise ApiError("dossier introuvable : {}".format(root), 404)
+        exe = find_claude()[0]
+        if not exe:
+            raise ApiError("Claude Code est introuvable sur cette machine : lancez la commande à la main", 404, "no_claude")
+        try:
+            term = open_in_terminal(root, [exe, "--resume", sid])
+        except OSError as e:
+            raise ApiError(str(e), 500, "no_terminal")
+        return {"ok": True, "terminal": term}
+
     def api_duplicate(self, q, body):
-        """Copie d'une session sur cette machine (nouvel ID), même dossier ou autre, nouvel intitulé."""
-        info = self.find(body.get("id", ""))
+        """Copie d'une session sur cette machine (nouvel ID), même dossier ou autre, nouvel intitulé.
+        Plusieurs sessions : `items` = [{"id", "title"}], toutes vers `target` (ou chacune dans son dossier)."""
+        items = body.get("items")
+        if isinstance(items, list):
+            if not items or not all(isinstance(x, dict) and x.get("id") for x in items):
+                raise ApiError("aucune session choisie")
+            infos = [self.find(x["id"]) for x in items]  # toutes existent avant de copier quoi que ce soit
+            results = [self._duplicate_one(info, dict(body, title=x.get("title"))) for info, x in zip(infos, items)]
+            return {"results": results}
+        return self._duplicate_one(self.find(body.get("id", "")), body)
+
+    def _duplicate_one(self, info, body):
         dry = bool(body.get("dry_run"))
         target = (body.get("target") or "").strip()
         if target:
@@ -383,8 +482,15 @@ class App:
         return {"ok": True}
 
     def api_update_settings(self, q, body):
-        up.save_state(auto_check=bool(body.get("auto_check")))
-        return {"auto_check": bool(body.get("auto_check"))}
+        changes = {}
+        if "auto_check" in body:
+            changes["auto_check"] = bool(body["auto_check"])
+        if "channel" in body:
+            if body["channel"] not in up.CHANNELS:
+                raise ApiError("canal inconnu")
+            changes["channel"] = body["channel"]
+        st = up.save_state(**changes)
+        return {"auto_check": st.get("auto_check", True), "channel": st.get("channel") or "stable"}
 
     def api_update_apply(self, q, body):
         with self.write_lock:
@@ -405,6 +511,41 @@ class App:
         threading.Thread(target=restart, daemon=True).start()
         return {"version": res["version"], "restarting": True}
 
+    # -- sauvegardes des imports (historique) ----------------------------------------------
+
+    def api_backups(self, q, body):
+        count, size = backups_usage()
+        return {"count": count, "size": size, "keep": self.prefs().get("keep_journals"),
+                "dir": os.path.join(tool_home(), "backups")}
+
+    def api_backups_settings(self, q, body):
+        keep = body.get("keep")
+        if keep is not None and not (isinstance(keep, int) and keep >= 1):
+            raise ApiError("nombre d'imports à garder invalide")
+        self.save_pref("keep_journals", keep)
+        with self.write_lock:
+            removed = prune_journals(keep) if keep else 0
+        return dict(self.api_backups(q, {}), removed=removed)
+
+    def api_backups_clear(self, q, body):
+        with self.write_lock:
+            removed = prune_journals(0)
+        return dict(self.api_backups(q, {}), removed=removed)
+
+    def api_prefs(self, q, body):
+        """Réglages simples de l'interface."""
+        if "theme" in body:
+            if body["theme"] not in ("system", "light", "dark"):
+                raise ApiError("thème inconnu")
+            self.save_pref("theme", body["theme"])
+        return {"theme": self.prefs().get("theme") or "system"}
+
+    def prune_backups(self):
+        keep = self.prefs().get("keep_journals")
+        if isinstance(keep, int) and keep >= 1:
+            with self.write_lock:
+                prune_journals(keep)
+
     def api_shortcuts(self, q, body):
         from . import shortcuts
 
@@ -423,6 +564,8 @@ class App:
 
         shortcuts.mark_offered()  # un choix explicite vaut réponse à la proposition
         created, removed = shortcuts.set_shortcuts(desktop=body.get("desktop"), menu=body.get("menu"))
+        if body.get("assoc") is not None:
+            shortcuts.set_association(bool(body["assoc"]))
         st = shortcuts.status()
         st.update(created=created, removed=removed)
         return st
@@ -562,11 +705,14 @@ ROUTES = {
     ("GET", "/api/session"): "api_session", ("POST", "/api/export"): "api_export",
     ("POST", "/api/bundle"): "api_bundle", ("POST", "/api/preview"): "api_preview",
     ("POST", "/api/import"): "api_import", ("POST", "/api/relocate"): "api_relocate",
-    ("POST", "/api/duplicate"): "api_duplicate",
+    ("POST", "/api/duplicate"): "api_duplicate", ("POST", "/api/resume"): "api_resume",
     ("GET", "/api/update"): "api_update", ("POST", "/api/update/skip"): "api_update_skip",
     ("POST", "/api/update/settings"): "api_update_settings", ("POST", "/api/update/apply"): "api_update_apply",
     ("GET", "/api/shortcuts"): "api_shortcuts", ("POST", "/api/shortcuts"): "api_shortcuts_set",
     ("POST", "/api/shortcuts/offered"): "api_shortcuts_offered",
+    ("POST", "/api/prefs"): "api_prefs",
+    ("GET", "/api/backups"): "api_backups", ("POST", "/api/backups"): "api_backups_settings",
+    ("POST", "/api/backups/clear"): "api_backups_clear",
     ("GET", "/api/journals"): "api_journals", ("POST", "/api/undo"): "api_undo",
     ("GET", "/api/doctor"): "api_doctor", ("GET", "/api/fs"): "api_fs", ("GET", "/api/stat"): "api_stat",
     ("POST", "/api/open"): "api_open", ("POST", "/api/ping"): "api_ping", ("POST", "/api/bye"): "api_bye",
@@ -613,6 +759,10 @@ def make_handler(app, port_ref):
                 return self._send(404, {"error": "introuvable"})
             with open(full, "rb") as f:
                 data = f.read()
+            if name == "index.html":  # thème choisi : appliqué dès l'affichage, sans clignotement
+                theme = app.prefs().get("theme")
+                if theme in ("light", "dark"):
+                    data = data.replace(b'<html lang="fr">', '<html lang="fr" data-theme="{}">'.format(theme).encode(), 1)
             self._send(200, data, CONTENT_TYPES.get(os.path.splitext(name)[1], "application/octet-stream"))
 
         def _dispatch(self, method):
@@ -735,6 +885,10 @@ def make_server(port=0, preload=None):
     """Crée le serveur (sans le démarrer). Renvoie (httpd, app, url)."""
     token = secrets.token_urlsafe(24)
     app = App(token, preload=preload)
+    try:
+        app.prune_backups()  # limite choisie dans Réglages
+    except OSError:
+        pass
     port_ref = [0]
     httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, port_ref))
     httpd.daemon_threads = True

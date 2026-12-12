@@ -25,6 +25,10 @@ class BundleError(Exception):
     pass
 
 
+class EncryptedBundle(BundleError):
+    """Bundle chiffré par CCTransfert : il faut la phrase de passe (voir crypto.py)."""
+
+
 def safe_member(name):
     """Le chemin interne est-il sûr (protection zip-slip) ?"""
     if not name or "\x00" in name or "\\" in name:
@@ -133,6 +137,11 @@ class BundleReader:
             head = f.read(64)
         if head.startswith(b"PK"):
             return path
+        from .crypto import MAGIC
+
+        if head.startswith(MAGIC):
+            raise EncryptedBundle("{} est protégé par une phrase de passe : déchiffrez-le d'abord".format(path))
+        # Anciennes versions : chiffrement délégué à age ou gpg (lecture toujours possible).
         tool = None
         if head.startswith(b"age-encryption.org/") or head.startswith(b"-----BEGIN AGE"):
             tool = ["age", "-d", "-o"]
@@ -186,19 +195,3 @@ class BundleReader:
 
     def __exit__(self, *a):
         self.close()
-
-
-def encrypt_file(path):
-    """Chiffre `path` avec age (phrase de passe) ou gpg (symétrique). Renvoie le nouveau chemin."""
-    if shutil.which("age"):
-        out = path + ".age"
-        r = subprocess.run(["age", "-p", "-o", out, path])
-    elif shutil.which("gpg"):
-        out = path + ".gpg"
-        r = subprocess.run(["gpg", "--symmetric", "--cipher-algo", "AES256", "--output", out, path])
-    else:
-        raise BundleError("--encrypt : ni `age` ni `gpg` n'est installé")
-    if r.returncode != 0:
-        raise BundleError("le chiffrement a échoué")
-    os.unlink(path)
-    return out

@@ -657,6 +657,29 @@ def list_journals():
     return out
 
 
+def backups_usage():
+    """(nombre d'imports gardés, octets occupés) dans ~/.CCTransfert/backups."""
+    size = 0
+    for d, _data in list_journals():
+        for p in _walk(d):
+            try:
+                size += os.path.getsize(p)
+            except OSError:
+                pass
+    return len(list_journals()), size
+
+
+def prune_journals(keep):
+    """Supprime les journaux (et leurs sauvegardes) au-delà des `keep` imports les plus
+    récents ; keep = 0 vide tout. Le dernier import ne peut plus être annulé s'il est
+    supprimé. Renvoie le nombre de journaux supprimés."""
+    removed = 0
+    for d, _data in list_journals()[max(0, int(keep)):]:
+        shutil.rmtree(d, ignore_errors=True)
+        removed += 1
+    return removed
+
+
 def last_journal():
     for d, data in list_journals():
         if not data.get("undone"):

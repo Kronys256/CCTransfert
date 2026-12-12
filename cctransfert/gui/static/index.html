@@ -58,8 +58,9 @@
           <button class="btn primary" id="pick-upload">Choisir un fichier…</button>
           <button class="btn" id="pick-disk">Parcourir le disque…</button>
         </div>
-        <input type="file" id="file-input" accept=".CCTransfert,.age,.gpg" hidden>
+        <input type="file" id="file-input" accept=".CCTransfert,.age,.gpg" multiple hidden>
       </div>
+      <div id="import-queue" class="note info" hidden></div>
       <div id="import-flow"></div>
     </div>
   </section>
@@ -114,10 +115,10 @@
 <!-- Duplication d'une session -->
 <dialog id="dup" class="modal">
   <form method="dialog" class="modal-inner">
-    <header class="modal-head"><h3>Dupliquer la session</h3><button class="icon-btn" value="cancel" aria-label="Fermer">✕</button></header>
+    <header class="modal-head"><h3 id="dup-head">Dupliquer la session</h3><button class="icon-btn" value="cancel" aria-label="Fermer">✕</button></header>
     <div class="modal-body">
       <p class="muted small" id="dup-source"></p>
-      <label class="field"><span class="lbl">Intitulé de la copie</span><input type="text" id="dup-title" autocomplete="off"></label>
+      <label class="field" id="dup-title-field"><span class="lbl">Intitulé de la copie</span><input type="text" id="dup-title" autocomplete="off"></label>
       <div class="lbl mt10">Emplacement</div>
       <label class="check"><input type="radio" name="dup-where" value="same" checked>
         <span><span class="lbl">Même dossier</span><span class="hint mono" id="dup-same"></span></span></label>

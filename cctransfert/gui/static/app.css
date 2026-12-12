@@ -25,8 +25,32 @@
   color-scheme: light;
 }
 
+/* Thème sombre : choisi dans Réglages (data-theme sur <html>), ou celui du système. */
+:root[data-theme="dark"] {
+  --bg: #0f1116;
+  --panel: #171a21;
+  --panel-2: #1d212a;
+  --hover: #222733;
+  --text: #e6e8ee;
+  --muted: #98a1b3;
+  --border: #2a2f3b;
+  --accent: #8b93ff;
+  --accent-hover: #a1a8ff;
+  --accent-soft: #23284a;
+  --accent-text: #0f1116;
+  --ok: #4cc38a;
+  --ok-soft: #12291f;
+  --warn: #f0a842;
+  --warn-soft: #2c2210;
+  --danger: #ff6b66;
+  --danger-soft: #2f1517;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4);
+  --shadow-lg: 0 12px 40px rgba(0, 0, 0, .6);
+  color-scheme: dark;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0f1116;
     --panel: #171a21;
     --panel-2: #1d212a;
@@ -486,3 +510,22 @@ dialog.picker { width: min(860px, 94vw); }
   .picker-body { grid-template-columns: 1fr; }
   .shortcuts { display: none; }
 }
+
+/* Sélection multiple, phrase de passe, file d'import */
+.mt0 { margin-top: 0; }
+.session-row .tick {
+  flex: none; align-self: center;
+  width: 16px; height: 16px; border-radius: 4px;
+  border: 1.5px solid var(--muted);
+  font-size: 11px; line-height: 13px; text-align: center; font-weight: 700;
+}
+.session-row .tick.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.multi-list { margin: 6px 0 12px; padding-left: 18px; max-height: 30vh; overflow: auto; }
+.multi-list li { margin: 2px 0; }
+.pw-box { display: grid; gap: 8px; margin: 4px 0 6px 26px; max-width: 460px; }
+#import-queue { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.setting-row { display: flex; align-items: center; gap: 14px; padding: 6px 0; }
+.setting-row > span { flex: 1; }
+.setting-row .lbl { font-weight: 550; }
+.setting-row .hint { display: block; color: var(--muted); font-size: 12.5px; }
+.setting-row select { min-width: 160px; }

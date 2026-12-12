@@ -26,7 +26,7 @@ Les détails du format de stockage de Claude Code sont dans [docs/FORMAT.md](doc
 ### Version autonome (recommandée sous Windows)
 
 Rien à installer, pas besoin de Python. Sur la page des
-[releases](https://github.com/MrGautier256/CCTransfert/releases), téléchargez le fichier
+[releases](https://github.com/Kronys256/CCTransfert/releases), téléchargez le fichier
 qui correspond à votre système :
 
 | Système | Fichier | Utilisation |
@@ -35,8 +35,10 @@ qui correspond à votre système :
 | Windows (ligne de commande) | `cctransfert-cli-<version>-windows-x64.exe` | `cctransfert-cli-….exe list`, `export`… |
 | Linux | `CCTransfert-<version>-linux-x86_64` | `chmod +x` puis double-clic ou `./CCTransfert-… gui` ; avec des arguments, c'est la ligne de commande |
 
-Ensuite, dans l'onglet **Réglages**, cochez « Icône sur le bureau » et « Raccourci dans
-le menu Démarrer » (ou « menu des applications » sous Linux). L'exécutable est alors
+Au premier lancement, CCTransfert propose d'ajouter une icône sur le bureau, un raccourci
+dans le menu Démarrer (ou le menu des applications sous Linux) et d'ouvrir les fichiers
+`.CCTransfert` d'un double-clic. Tout se change ensuite dans l'onglet **Réglages**.
+L'exécutable est alors
 copié dans `%LOCALAPPDATA%\Programs\CCTransfert` (ou `~/.local/share/cctransfert`), ce qui
 permet de supprimer le fichier téléchargé.
 
@@ -124,11 +126,18 @@ onglets :
 
 - **Exporter** : les sessions de la machine, regroupées par projet, avec une recherche.
   On choisit une session, ce qu'on inclut (rewind, mémoire, historique) et le dossier
-  de destination, puis on clique sur **Exporter**. La même session peut aussi être :
+  de destination, puis on clique sur **Exporter**. Ces choix sont mémorisés pour la
+  fois suivante. **« Protéger par une phrase de passe »** chiffre le fichier : la
+  phrase sera demandée à l'import. La même session peut aussi être :
   - **dupliquée** sur cette machine : une copie indépendante avec un nouvel ID, dans le
     même dossier ou un autre, sous un nouvel intitulé. Pratique pour explorer une
     autre piste sans toucher à l'original ;
-  - **déplacée** vers un autre dossier de la machine.
+  - **déplacée** vers un autre dossier de la machine ;
+  - **reprise dans Claude Code** : un terminal s'ouvre dans le dossier du projet avec
+    `claude --resume <id>`.
+
+  **Sélection multiple** (en bas de la liste) : on coche plusieurs sessions pour les
+  exporter d'un coup, chacune dans son fichier, ou pour les dupliquer.
 - **Importer** : on dépose le fichier `.CCTransfert`, ou on le choisit. L'interface
   propose ensuite :
   - le dossier cible : celui mémorisé pour ce projet, ou un projet du même nom sur la
@@ -137,15 +146,20 @@ onglets :
   - un **aperçu** de tout ce qui sera écrit, avec des exemples de réécriture avant/après.
 
   En cas de conflit d'ID, elle propose de remplacer la session ou d'importer une copie.
-  À la fin, elle affiche les commandes `claude -r` à copier.
+  À la fin, elle affiche les commandes `claude -r` à copier, et un bouton **Ouvrir dans
+  Claude Code**. Un fichier protégé demande sa phrase de passe. On peut déposer ou
+  choisir plusieurs fichiers : ils s'importent l'un après l'autre.
 - **Historique** : les imports réalisés ; on peut annuler le dernier.
 - **Diagnostic** : l'équivalent de `CCTransfert doctor`, avec la copie du JSON.
 - **Réglages** :
-  - les raccourcis (bureau, menu Démarrer ou menu des applications), qu'on coche ou
-    décoche. Au premier lancement, l'interface propose une fois de les créer, sauf si
-    un raccourci existe déjà ;
-  - les mises à jour (version installée, vérification automatique, « Vérifier
-    maintenant »).
+  - le thème : système, clair ou sombre ;
+  - les raccourcis (bureau, menu Démarrer ou menu des applications) et l'ouverture des
+    fichiers `.CCTransfert` par double-clic, qu'on coche ou décoche. Au premier
+    lancement, l'interface propose une fois de les créer, sauf si l'un existe déjà ;
+  - l'historique et les sauvegardes des imports : la place occupée, le nombre
+    d'imports à garder (les plus anciens sont supprimés) et un bouton pour tout vider ;
+  - les mises à jour (version installée, vérification automatique, versions de test,
+    « Vérifier maintenant »).
 
 L'interface est une page locale servie par CCTransfert :
 - elle écoute uniquement sur `127.0.0.1` et est protégée par un jeton aléatoire ;
@@ -239,8 +253,12 @@ Options utiles :
   de dossier projet réellement utilisé, puis supprime cette session de test. Utile
   seulement pour les chemins de plus de 200 caractères. Cela coûte une petite
   requête API.
-- **`--encrypt`** (export) : chiffre le bundle avec `age` ou `gpg` (phrase de passe).
-  L'import le détecte et le déchiffre.
+- **`--encrypt`** (export) : protège le bundle par une phrase de passe, demandée deux
+  fois (ou lue dans la variable `CCTRANSFERT_PASSPHRASE`). `inspect` et `import` la
+  demandent à leur tour. Le chiffrement est intégré, sans `age` ni `gpg` : dérivation
+  scrypt, chiffrement BLAKE2b en mode compteur, authentification HMAC-SHA256 vérifiée
+  avant tout déchiffrement. Les fichiers chiffrés par `age` ou `gpg` avec les anciennes
+  versions restent lisibles.
 
 ---
 
@@ -257,6 +275,10 @@ plus le bandeau au démarrage, seulement ce bouton. Après la mise à jour, CCTr
 redémarre et rouvre le fichier `.CCTransfert` en cours ; un import ou un export en
 cours se termine d'abord. On désactive cette vérification dans **Réglages** ; `CCTransfert update`
 fait la même chose en ligne de commande.
+
+« Recevoir les versions de test » (Réglages) inclut les pré-versions (tags du type
+`v1.4.0-beta.1`, publiées comme pré-versions GitHub). Une pré-version est toujours plus
+ancienne que la version finale du même numéro.
 
 | Installation | Mise à jour |
 |---|---|
@@ -424,9 +446,10 @@ Organisation du code (`cctransfert/`) :
 | `rewrite.py` | moteur de réécriture |
 | `store.py` | lecture des sessions |
 | `bundle.py` | format `.CCTransfert` |
+| `crypto.py` | chiffrement par phrase de passe (bibliothèque standard) |
 | `exporter.py`, `importer.py` | export, import, sauvegardes et undo |
 | `doctor.py`, `cli.py`, `ui.py` | diagnostic et ligne de commande |
 | `gui/server.py`, `gui/static/` | interface graphique : API JSON locale et page HTML/CSS/JS |
-| `gui/shortcuts.py` | raccourcis bureau et menu (Windows, Linux) |
+| `gui/shortcuts.py` | raccourcis bureau et menu, ouverture des `.CCTransfert` (Windows, Linux) |
 | `update.py` | vérification et installation des mises à jour |
 | `launch.py`, `packaging/` | version autonome (PyInstaller) : point d'entrée, construction, vérification |

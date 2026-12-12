@@ -1,6 +1,8 @@
 """Interface en ligne de commande de CCTransfert."""
 
 import argparse
+import contextlib
+import getpass
 import json
 import os
 import re
@@ -12,7 +14,8 @@ from . import __version__
 from . import doctor as doctor_mod
 from . import paths as P
 from . import ui
-from .bundle import BundleError, BundleReader, encrypt_file
+from . import crypto
+from .bundle import BundleError, BundleReader
 from .exporter import default_name, export_session
 from .importer import (
     ImportError_, ImportOptions, duplicate_session, import_bundle, last_journal, recalled_mapping,
@@ -193,6 +196,43 @@ SECRETS_WARNING = ("Attention : le transcript contient tout ce qui est passé da
                    "un canal de confiance (ou utilisez --encrypt).")
 
 
+def _passphrase(prompt, confirm=False):
+    """Phrase de passe : variable CCTRANSFERT_PASSPHRASE, sinon saisie masquée."""
+    env = os.environ.get("CCTRANSFERT_PASSPHRASE")
+    if env:
+        return env
+    if not ui.interactive():
+        raise CliError("phrase de passe nécessaire : pas de terminal interactif (variable CCTRANSFERT_PASSPHRASE)")
+    while True:
+        pw = getpass.getpass(prompt)
+        if not pw:
+            raise CliError("phrase de passe vide : opération annulée")
+        if not confirm:
+            return pw
+        if len(pw) < 8:
+            ui.warn("au moins 8 caractères, de préférence plusieurs mots.")
+            continue
+        if getpass.getpass("Confirmez la phrase de passe : ") == pw:
+            return pw
+        ui.warn("les deux saisies diffèrent, recommencez.")
+
+
+@contextlib.contextmanager
+def _readable(path):
+    """Chemin lisible du bundle : déchiffré dans un fichier temporaire s'il est protégé."""
+    if not crypto.is_encrypted(path):
+        yield path
+        return
+    tmp = crypto.decrypt_to_temp(path, _passphrase("Phrase de passe du fichier : "))
+    try:
+        yield tmp
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def cmd_export(args):
     profile = local_profile(with_claude_version=True)
     info = select_session(profile, args)
@@ -215,11 +255,14 @@ def cmd_export(args):
     out = os.path.abspath(out)
     if os.path.exists(out) and not args.yes and not ui.ask_yes("{} existe déjà. L'écraser ?".format(out)):
         return 1
+    pw = _passphrase("Phrase de passe pour protéger le fichier : ", confirm=True) if args.encrypt else None
     print("Export de « {} » ({})…".format(ui.clip(info.display_title, 60), info.short_id))
     m = export_session(profile, info, out, with_memory=args.with_memory,
                        with_file_history=not args.no_file_history, with_history=args.with_history)
-    if args.encrypt:
-        out = encrypt_file(out)
+    if pw:
+        crypto.encrypt_file(out, out + ".chiffre", pw)
+        os.replace(out + ".chiffre", out)
+        print("Fichier protégé par phrase de passe (à transmettre par un autre canal que le fichier).")
     print("\nBundle créé : {} ({})\n".format(out, ui.human_size(os.path.getsize(out))))
     print(bundle_summary(m))
     print()
@@ -229,7 +272,7 @@ def cmd_export(args):
 
 
 def cmd_inspect(args):
-    with BundleReader(args.bundle) as rd:
+    with _readable(args.bundle) as path, BundleReader(path) as rd:
         ok = True
         try:
             rd.verify()
@@ -435,8 +478,13 @@ def _prepare_root(path, args, style):
 
 
 def cmd_import(args):
+    with _readable(args.bundle) as path:
+        return _import(args, path)
+
+
+def _import(args, bundle):
     profile = local_profile()
-    with BundleReader(args.bundle) as rd:
+    with BundleReader(bundle) as rd:
         m = rd.manifest
     print(bundle_summary(m))
     root = _prepare_root(_choose_target(m, args), args, profile.style)
@@ -453,7 +501,7 @@ def cmd_import(args):
     opts = ImportOptions(root, maps=_parse_maps(args.map), new_id=args.new_id, replace=args.replace,
                          dry_run=args.dry_run, keep_mtime=args.keep_mtime, confirm=confirm,
                          slug_override=slug_override, title=args.title)
-    res = import_bundle(args.bundle, profile, opts)
+    res = import_bundle(bundle, profile, opts)
     print_import_report(res, args.dry_run)
     if args.dry_run:
         print("\n(dry-run : rien n'a été écrit)")
@@ -663,7 +711,7 @@ def build_parser():
     s.add_argument("--with-memory", action="store_true", help="inclure la mémoire du projet (auto memory)")
     s.add_argument("--with-history", action="store_true", help="inclure l'historique des prompts (flèche ↑)")
     s.add_argument("--no-file-history", action="store_true", help="ne pas inclure les sauvegardes du rewind")
-    s.add_argument("--encrypt", action="store_true", help="chiffrer le bundle avec age ou gpg (phrase de passe)")
+    s.add_argument("--encrypt", action="store_true", help="protéger le bundle par une phrase de passe (demandée, ou variable CCTRANSFERT_PASSPHRASE)")
     s.add_argument("-y", "--yes", action="store_true", help="répondre oui aux questions")
     s.set_defaults(func=cmd_export)
 
@@ -733,7 +781,7 @@ def main(argv=None):
         os.environ["CLAUDE_CONFIG_DIR"] = os.path.abspath(os.path.expanduser(args.config_dir))
     try:
         return args.func(args) or 0
-    except (BundleError, ImportError_, CliError, UpdateError) as e:
+    except (BundleError, ImportError_, CliError, UpdateError, crypto.CryptoError) as e:
         ui.err(str(e))
         return 1
     except OSError as e:

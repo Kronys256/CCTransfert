@@ -197,6 +197,144 @@ def _linux_create(path, trusted):
         subprocess.run(["update-desktop-database", p["apps_dir"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+# -- ouverture des fichiers .CCTransfert -------------------------------------------------------
+
+PROG_ID = "CCTransfert.Bundle"
+MIME = "application/x-cctransfert"
+
+
+def _launch_parts():
+    """(exécutable, arguments avant le fichier) pour ouvrir un bundle dans l'interface."""
+    installed = ensure_installed()
+    if installed:
+        return installed, ["gui"]
+    exe = sys.executable
+    if os.name == "nt":
+        pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        exe = pyw if os.path.isfile(pyw) else exe  # pas de console
+    launcher = os.path.join(_pkg_parent(), "CCTransfert.pyw")
+    if os.path.isfile(launcher):  # copie du dépôt : le lanceur règle lui-même le PYTHONPATH
+        return exe, [launcher]
+    return exe, ["-m", "cctransfert", "gui"]
+
+
+def _win_assoc_command():
+    exe, args = _launch_parts()
+    return " ".join('"{}"'.format(x) for x in [exe] + args) + ' "%1"'
+
+
+def _win_assoc_status():
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\.CCTransfert") as k:
+            return winreg.QueryValueEx(k, "")[0] == PROG_ID
+    except OSError:
+        return False
+
+
+def _win_delete_tree(path):
+    """Supprime une clé HKCU et ses sous-clés (Explorer y ajoute parfois OpenWithProgids)."""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as k:
+            subs = []
+            i = 0
+            while True:
+                try:
+                    subs.append(winreg.EnumKey(k, i))
+                except OSError:
+                    break
+                i += 1
+    except OSError:
+        return
+    for s in subs:
+        _win_delete_tree(path + "\\" + s)
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+    except OSError:
+        pass
+
+
+def _win_assoc_set(on):
+    import ctypes
+    import winreg
+
+    base = r"Software\Classes"
+    if on:
+        icon = ensure_installed() or os.path.join(_static(), "icon.ico")
+        for sub, value in (("." + LINK_NAME, PROG_ID), (PROG_ID, "Session Claude Code (CCTransfert)"),
+                           (PROG_ID + r"\DefaultIcon", '"{}",0'.format(icon)),
+                           (PROG_ID + r"\shell\open\command", _win_assoc_command())):
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base + "\\" + sub) as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, value)
+    else:
+        if _win_assoc_status():  # .CCTransfert pointe vers nous : on le retire aussi
+            _win_delete_tree(base + r"\.CCTransfert")
+        _win_delete_tree(base + "\\" + PROG_ID)
+    ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)  # SHCNE_ASSOCCHANGED
+
+
+def _linux_assoc_paths():
+    data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return {"mime": os.path.join(data, "mime", "packages", "cctransfert.xml"), "mime_dir": os.path.join(data, "mime"),
+            "desktop": os.path.join(data, "applications", "cctransfert-open.desktop"),
+            "apps_dir": os.path.join(data, "applications")}
+
+
+def _linux_assoc_set(on):
+    p = _linux_assoc_paths()
+    if on:
+        icons = _linux_paths()
+        for key, src in (("svg", "icon.svg"), ("png", "icon-256.png")):
+            os.makedirs(os.path.dirname(icons[key]), exist_ok=True)
+            shutil.copyfile(os.path.join(_static(), src), icons[key])
+        os.makedirs(os.path.dirname(p["mime"]), exist_ok=True)
+        with open(p["mime"], "w", encoding="utf-8") as f:
+            f.write('<?xml version="1.0" encoding="UTF-8"?>\n'
+                    '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">\n'
+                    '  <mime-type type="{}">\n    <comment>Session Claude Code (CCTransfert)</comment>\n'
+                    '    <glob pattern="*.CCTransfert" case-sensitive="false"/>\n  </mime-type>\n'
+                    '</mime-info>\n'.format(MIME))
+        exe, args = _launch_parts()
+        exec_line = " ".join('"{}"'.format(x) for x in [exe] + args) + " %f"
+        os.makedirs(p["apps_dir"], exist_ok=True)
+        with open(p["desktop"], "w", encoding="utf-8") as f:
+            f.write("[Desktop Entry]\nType=Application\nName=CCTransfert\nComment=Importer une session Claude Code\n"
+                    "Exec={}\nIcon=cctransfert\nTerminal=false\nNoDisplay=true\nMimeType={};\n".format(exec_line, MIME))
+    else:
+        for k in ("mime", "desktop"):
+            if os.path.isfile(p[k]):
+                os.unlink(p[k])
+        _linux_drop_icons_if_unused()
+    for cmd in (["update-mime-database", p["mime_dir"]], ["update-desktop-database", p["apps_dir"]]):
+        if shutil.which(cmd[0]):
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if on and shutil.which("xdg-mime"):
+        subprocess.run(["xdg-mime", "default", "cctransfert-open.desktop", MIME],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def assoc_status():
+    if sys.platform == "darwin":
+        return False
+    if os.name == "nt":
+        return _win_assoc_status()
+    p = _linux_assoc_paths()
+    return os.path.isfile(p["mime"]) and os.path.isfile(p["desktop"])
+
+
+def set_association(on):
+    """Ouvre (ou n'ouvre plus) les fichiers .CCTransfert avec CCTransfert, pour cet utilisateur."""
+    if sys.platform == "darwin":
+        raise OSError("association de fichiers non prise en charge sous macOS")
+    if os.name == "nt":
+        _win_assoc_set(bool(on))
+    else:
+        _linux_assoc_set(bool(on))
+
+
 # -- proposition au premier lancement ----------------------------------------------------------
 
 
@@ -220,7 +358,8 @@ def mark_offered():
 
 def first_run_offer(st):
     """Proposer les raccourcis ? Une seule fois, et seulement s'il n'en existe encore aucun."""
-    return bool(st.get("supported") and not st.get("desktop") and not st.get("menu") and not was_offered())
+    return bool(st.get("supported") and not st.get("desktop") and not st.get("menu") and not st.get("assoc")
+                and not was_offered())
 
 
 # -- interface commune --------------------------------------------------------------------------
@@ -247,6 +386,7 @@ def status():
         "menu_label": "menu Démarrer" if os.name == "nt" else "menu des applications",
         "frozen": is_frozen(),
         "install_dir": install_dir() if is_frozen() else None,
+        "assoc": assoc_status(),
     }
 
 
@@ -269,11 +409,19 @@ def set_shortcuts(desktop=None, menu=None):
         elif os.path.isfile(path):
             os.unlink(path)
             removed.append(path)
-    if os.name != "nt" and not os.path.isfile(p["menu"]) and not (p.get("desktop") and os.path.isfile(p["desktop"])):
-        for key in ("svg", "png"):  # plus aucun raccourci : on retire aussi les icônes copiées
-            if os.path.isfile(p[key]):
-                os.unlink(p[key])
+    if os.name != "nt":
+        _linux_drop_icons_if_unused()
     return created, removed
+
+
+def _linux_drop_icons_if_unused():
+    """Plus aucun raccourci ni association : on retire aussi les icônes copiées."""
+    p = _linux_paths()
+    if os.path.isfile(p["menu"]) or (p.get("desktop") and os.path.isfile(p["desktop"])) or assoc_status():
+        return
+    for key in ("svg", "png"):
+        if os.path.isfile(p[key]):
+            os.unlink(p[key])
 
 
 def install_shortcut(on_desktop=True):

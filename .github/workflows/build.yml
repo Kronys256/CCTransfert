@@ -78,10 +78,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           NOTES="docs/releases/${TAG}.md"
+          PRE=""
+          case "$TAG" in *-*) PRE="--prerelease" ;; esac  # v1.3.0-beta.1 : pré-version (canal beta)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" artefacts/* --clobber
           elif [ -f "$NOTES" ]; then
-            gh release create "$TAG" artefacts/* --title "CCTransfert ${TAG#v}" --notes-file "$NOTES"
+            gh release create "$TAG" artefacts/* $PRE --title "CCTransfert ${TAG#v}" --notes-file "$NOTES"
           else
-            gh release create "$TAG" artefacts/* --title "CCTransfert ${TAG#v}" --generate-notes
+            gh release create "$TAG" artefacts/* $PRE --title "CCTransfert ${TAG#v}" --generate-notes
           fi
