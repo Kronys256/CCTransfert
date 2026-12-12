@@ -950,7 +950,10 @@ async function loadSettings() {
   const showStatus = (r) => {
     clear(status);
     if (r.error) status.append(h("div", { class: "note warn" }, r.error));
-    else if (r.available) status.append(updateNotice(r, true));
+    else if (r.available) {
+      status.append(updateNotice(r, true));
+      if ($("#update-banner").hidden) showUpdatePill(r);
+    }
     else if (r.latest) status.append(h("div", { class: "note ok" }, "✓ CCTransfert est à jour (dernière version : " + r.latest.version + ")."));
   };
   const checkBtn = h("button", { class: "btn", type: "button" }, "Vérifier maintenant");
@@ -968,6 +971,36 @@ async function loadSettings() {
   if (upd.latest) showStatus(upd);
 }
 
+// Premier lancement : proposer une fois l'icône sur le bureau et le raccourci dans le menu.
+// Quelle que soit la réponse (même Échap), on ne redemande plus : tout reste dans Réglages.
+async function offerShortcuts() {
+  let sc;
+  try { sc = await api("/api/shortcuts"); } catch (e) { return; }
+  if (!sc.first_run_offer) return;
+  const box = (label, hint, checked, disabled) => {
+    const input = h("input", { type: "checkbox", checked, disabled });
+    return [input, h("label", { class: "check" }, input, h("span", {}, h("span", { class: "lbl" }, label), h("span", { class: "hint" }, hint)))];
+  };
+  const [desk, deskRow] = box("Icône sur le bureau", sc.desktop_available ? "Double-clic pour ouvrir CCTransfert." : "Dossier du bureau introuvable.", sc.desktop_available, !sc.desktop_available);
+  const [menu, menuRow] = box("Raccourci dans le " + sc.menu_label, "Retrouvez CCTransfert en tapant son nom dans le " + sc.menu_label + ".", true, false);
+  const ok = await confirmModal({
+    title: "Ajouter CCTransfert à votre ordinateur ?",
+    body: ["Pour le lancer plus facilement la prochaine fois :", deskRow, menuRow,
+      h("p", { class: "muted small" }, "Vous pourrez les ajouter ou les retirer à tout moment dans l'onglet Réglages.")],
+    ok: "Ajouter", cancel: "Non merci",
+  });
+  const want = { desktop: ok && desk.checked && !desk.disabled, menu: ok && menu.checked };
+  if (!want.desktop && !want.menu) {
+    api("/api/shortcuts/offered", { method: "POST", body: {} }).catch(() => {});
+    if (ok) toast("Aucun raccourci ajouté ; ils restent disponibles dans Réglages.");
+    return;
+  }
+  try {
+    await api("/api/shortcuts", { method: "POST", body: { desktop: want.desktop, menu: want.menu } });
+    toast(want.desktop && want.menu ? "Icône et raccourci ajoutés" : want.desktop ? "Icône ajoutée sur le bureau" : "Raccourci ajouté au " + sc.menu_label);
+  } catch (e) { toast(e.message, true); }
+}
+
 function notesBlock(latest) {
   return latest.notes ? h("div", { class: "notes" }, latest.notes) : null;
 }
@@ -975,6 +1008,7 @@ function notesBlock(latest) {
 function updateNotice(r, withNotes) {
   const v = r.latest.version;
   const box = h("div", { class: "note info" }, h("strong", {}, "Version " + v + " disponible"), " (vous avez " + r.current + ").");
+  if (r.skipped) box.append(h("div", { class: "muted small" }, "Vous aviez choisi d'ignorer cette version ; vous pouvez l'installer quand vous voulez."));
   if (r.can_auto) {
     box.append(h("div", { class: "row mt8" }, h("button", { class: "btn primary small", type: "button", onclick: () => startUpdate(r) }, "Mettre à jour")));
   } else if (r.instructions) {
@@ -987,20 +1021,38 @@ function updateNotice(r, withNotes) {
 async function autoCheckUpdate() {
   let r;
   try { r = await api("/api/update"); } catch (e) { return; }
-  if (!r.available || r.skipped) return;
+  if (!r.available) return;
+  if (r.skipped) showUpdatePill(r);  // version ignorée : pas de bandeau, mais on peut encore l'accepter
+  else showUpdateBanner(r);
+}
+
+// Petit bouton à côté du numéro de version : reste visible quand le bandeau est refermé
+// (« Plus tard » ou « Ignorer cette version »), pour accepter la mise à jour plus tard.
+function showUpdatePill(r) {
+  const p = $("#update-pill");
+  p.textContent = "Mise à jour " + r.latest.version + " disponible";
+  p.title = "Afficher la mise à jour proposée";
+  p.onclick = () => showUpdateBanner(r);
+  p.hidden = false;
+}
+
+function showUpdateBanner(r) {
+  $("#update-pill").hidden = true;
   const b = clear($("#update-banner"));
   const v = r.latest.version;
+  const close = () => { b.hidden = true; showUpdatePill(r); };
   b.append(h("span", { class: "grow" }, h("strong", {}, "Une nouvelle version de CCTransfert est disponible : " + v), " (vous avez " + r.current + ")."),
     h("button", { class: "btn small ghost", type: "button", onclick: () => confirmModal({
       title: "Nouveautés de la version " + v, body: [notesBlock(r.latest) || "Aucune note de version."], ok: "Fermer", cancel: "Fermer" }) }, "Nouveautés"),
     r.can_auto
       ? h("button", { class: "btn small primary", type: "button", onclick: () => startUpdate(r) }, "Mettre à jour")
       : h("button", { class: "btn small", type: "button", onclick: () => { showTab("settings"); } }, "Comment mettre à jour"),
-    h("button", { class: "btn small ghost", type: "button", onclick: () => { b.hidden = true; } }, "Plus tard"),
-    h("button", { class: "btn small ghost", type: "button", onclick: () => {
+    h("button", { class: "btn small ghost", type: "button", onclick: close }, "Plus tard"),
+    ...(r.skipped ? [] : [h("button", { class: "btn small ghost", type: "button", title: "Ne plus afficher ce bandeau pour cette version ; elle reste proposée en haut, à côté du numéro de version.", onclick: () => {
       api("/api/update/skip", { method: "POST", body: { version: v } }).catch(() => {});
-      b.hidden = true;
-    } }, "Ignorer cette version"));
+      r.skipped = true;
+      close();
+    } }, "Ignorer cette version")]));
   b.hidden = false;
 }
 
@@ -1012,18 +1064,19 @@ async function startUpdate(r) {
     ok: "Mettre à jour",
   });
   if (!ok) return;
+  $("#update-pill").hidden = true;
   const b = clear($("#update-banner"));
   b.append(h("span", { class: "spinner" }), " Téléchargement et installation de la version " + v + "…");
   b.hidden = false;
   try {
-    await api("/api/update/apply", { method: "POST" });
+    await api("/api/update/apply", { method: "POST", body: { open: (state.bundle && state.bundle.path) || OPEN_PATH || (state.info && state.info.preload) || "" } });
     document.body.textContent = "";
     document.body.append(h("div", { class: "empty big" }, h("div", { class: "empty-icon" }, "✓"),
       h("p", {}, "Version " + v + " installée."), h("p", { class: "muted" }, "CCTransfert redémarre dans une nouvelle fenêtre ; celle-ci va se fermer.")));
     setTimeout(() => window.close(), 5000);
   } catch (e) {
     clear(b).append(h("span", { class: "grow" }, "Mise à jour impossible : " + e.message),
-      h("button", { class: "btn small ghost", type: "button", onclick: () => { b.hidden = true; } }, "Fermer"));
+      h("button", { class: "btn small ghost", type: "button", onclick: () => { b.hidden = true; showUpdatePill(r); } }, "Fermer"));
   }
 }
 
@@ -1071,6 +1124,7 @@ async function init() {
   $("#machine").title = "Config : " + i.config_dir;
   await loadSessions();
   autoCheckUpdate();
+  offerShortcuts();
   const toOpen = OPEN_PATH || i.preload;
   if (toOpen) {
     showTab("import");

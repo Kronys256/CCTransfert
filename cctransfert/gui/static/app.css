@@ -130,6 +130,19 @@ p { margin: 0 0 8px; }
   font-size: 13.5px;
 }
 .update-banner .grow { flex: 1; }
+.update-pill {
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  background: var(--accent-soft);
+  color: inherit;
+  cursor: pointer;
+}
+.update-pill:hover { border-color: currentColor; }
 .notes {
   white-space: pre-wrap;
   max-height: 38vh;
@@ -217,6 +230,7 @@ input.path { font-family: var(--mono); font-size: 13px; }
   font-weight: 600;
   padding: 1px 7px;
   border-radius: 999px;
+  white-space: nowrap;
   background: var(--panel-2);
   color: var(--muted);
   border: 1px solid var(--border);

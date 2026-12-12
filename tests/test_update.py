@@ -98,3 +98,37 @@ def test_refuse_un_fichier_dont_l_empreinte_ne_correspond_pas(fake_github, monke
 def test_comparaison_de_versions():
     assert up.is_newer("v1.10.0", "1.9.9") and not up.is_newer("1.0.0", "1.0.0")
     assert up.parse_version("v2.3.4-beta") == (2, 3, 4) and up.parse_version("n/a") is None
+
+
+def test_api_relance_avec_le_fichier_ouvert(fake_github, monkeypatch, tmp_path):
+    import time
+    import urllib.request
+
+    from cctransfert.gui.server import make_server
+
+    exe = tmp_path / ("CCTransfert.exe" if os.name == "nt" else "CCTransfert")
+    exe.write_bytes(b"ancienne version\n")
+    bundle = tmp_path / "s.CCTransfert"
+    bundle.write_bytes(b"x")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    restarts = []
+    monkeypatch.setattr(up, "spawn_restart", restarts.append)
+    httpd, app, url = make_server()
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base, token = "/".join(url.split("/")[:3]), url.split("#t=")[1]
+    try:
+        req = urllib.request.Request(base + "/api/update/apply", data=json.dumps({"open": str(bundle)}).encode(),
+                                     headers={"X-CCT-Token": token, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            assert json.load(r) == {"version": "9.9.0", "restarting": True}
+        for _ in range(50):
+            if app.quit:
+                break
+            time.sleep(0.1)
+        assert app.quit and restarts == [[str(exe), "gui", str(bundle)]]
+        assert exe.read_bytes() == NEW
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        app.cleanup()

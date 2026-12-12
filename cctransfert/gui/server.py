@@ -389,9 +389,16 @@ class App:
     def api_update_apply(self, q, body):
         with self.write_lock:
             res = up.apply()
+        reopen = body.get("open")
+        uploads = os.path.join(os.path.abspath(self.uploads), "")
+        if isinstance(reopen, str) and os.path.isfile(reopen) and not os.path.abspath(reopen).startswith(uploads):
+            res["restart"] = res["restart"] + [reopen]  # rouvrir le fichier .CCTransfert en cours
 
         def restart():  # on répond d'abord à la page, puis on passe la main à la nouvelle version
             time.sleep(0.8)
+            # Attendre la fin d'une écriture en cours (import, export…) et n'en plus accepter :
+            # le verrou n'est jamais relâché, le processus s'arrête.
+            self.write_lock.acquire()
             up.spawn_restart(res["restart"])
             self.quit = True
 
@@ -401,11 +408,20 @@ class App:
     def api_shortcuts(self, q, body):
         from . import shortcuts
 
-        return shortcuts.status()
+        st = shortcuts.status()
+        st["first_run_offer"] = shortcuts.first_run_offer(st)
+        return st
+
+    def api_shortcuts_offered(self, q, body):
+        from . import shortcuts
+
+        shortcuts.mark_offered()
+        return {"ok": True}
 
     def api_shortcuts_set(self, q, body):
         from . import shortcuts
 
+        shortcuts.mark_offered()  # un choix explicite vaut réponse à la proposition
         created, removed = shortcuts.set_shortcuts(desktop=body.get("desktop"), menu=body.get("menu"))
         st = shortcuts.status()
         st.update(created=created, removed=removed)
@@ -550,6 +566,7 @@ ROUTES = {
     ("GET", "/api/update"): "api_update", ("POST", "/api/update/skip"): "api_update_skip",
     ("POST", "/api/update/settings"): "api_update_settings", ("POST", "/api/update/apply"): "api_update_apply",
     ("GET", "/api/shortcuts"): "api_shortcuts", ("POST", "/api/shortcuts"): "api_shortcuts_set",
+    ("POST", "/api/shortcuts/offered"): "api_shortcuts_offered",
     ("GET", "/api/journals"): "api_journals", ("POST", "/api/undo"): "api_undo",
     ("GET", "/api/doctor"): "api_doctor", ("GET", "/api/fs"): "api_fs", ("GET", "/api/stat"): "api_stat",
     ("POST", "/api/open"): "api_open", ("POST", "/api/ping"): "api_ping", ("POST", "/api/bye"): "api_bye",

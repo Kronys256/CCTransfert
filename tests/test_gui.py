@@ -150,3 +150,24 @@ def test_cycle_de_vie_plusieurs_fenetres(monkeypatch):
     assert app2.should_stop(True) and not app2.should_stop(False)  # --no-open : on attend
     app2.api_quit({}, {})
     assert app2.should_stop(False)
+
+
+def test_raccourcis_proposes_une_seule_fois(gui, tmp_path, monkeypatch):
+    from cctransfert.gui import shortcuts
+
+    paths = {"desktop": str(tmp_path / "Bureau" / "CCTransfert.lnk"), "menu": str(tmp_path / "Menu" / "CCTransfert.lnk")}
+    monkeypatch.setattr(shortcuts, "_paths", lambda: paths)
+    monkeypatch.setattr(shortcuts, "_win_create", lambda p: open(p, "w").close())
+    monkeypatch.setattr(shortcuts, "_linux_create", lambda p, trusted: open(p, "w").close())
+    os.makedirs(os.path.dirname(paths["desktop"]))
+    os.makedirs(os.path.dirname(paths["menu"]))
+    call = gui["call"]
+    assert call("/api/shortcuts")[1]["first_run_offer"] is True
+    assert call("/api/shortcuts/offered", {})[0] == 200  # « Non merci »
+    assert call("/api/shortcuts")[1]["first_run_offer"] is False
+
+    os.remove(shortcuts._state_path())  # nouveau premier lancement, réponse « Ajouter »
+    code, st = call("/api/shortcuts", {"desktop": True, "menu": True})
+    assert code == 200 and st["desktop"] and st["menu"]
+    os.remove(shortcuts._state_path())
+    assert call("/api/shortcuts")[1]["first_run_offer"] is False  # déjà des raccourcis : rien à proposer

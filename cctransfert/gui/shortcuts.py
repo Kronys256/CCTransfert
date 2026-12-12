@@ -1,16 +1,21 @@
 """Icônes « CCTransfert » : bureau et menu (menu Démarrer sous Windows, menu des applications sous Linux).
 
-Chaque raccourci s'active ou se retire séparément. Avec la version autonome (exe Windows,
-binaire Linux), l'exécutable est d'abord copié dans un dossier stable pour que les
-raccourcis restent valides même si le fichier téléchargé est supprimé.
+Chaque raccourci s'active ou se retire séparément (onglet Réglages). Au premier lancement
+de l'interface, on propose une fois de les créer (`first_run_offer`).
+
+Avec la version autonome (exe Windows, binaire Linux), l'exécutable est d'abord copié dans
+un dossier stable pour que les raccourcis restent valides même si le fichier téléchargé
+est supprimé.
 """
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 
+from ..jsonio import write_json_atomic
 from ..profile import no_window
 
 LINK_NAME = "CCTransfert"
@@ -190,6 +195,32 @@ def _linux_create(path, trusted):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if shutil.which("update-desktop-database"):
         subprocess.run(["update-desktop-database", p["apps_dir"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+# -- proposition au premier lancement ----------------------------------------------------------
+
+
+def _state_path():
+    from ..importer import tool_home
+
+    return os.path.join(tool_home(), "shortcuts.json")
+
+
+def was_offered():
+    try:
+        with open(_state_path(), encoding="utf-8") as f:
+            return bool(json.load(f).get("offered"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def mark_offered():
+    write_json_atomic(_state_path(), {"offered": True})
+
+
+def first_run_offer(st):
+    """Proposer les raccourcis ? Une seule fois, et seulement s'il n'en existe encore aucun."""
+    return bool(st.get("supported") and not st.get("desktop") and not st.get("menu") and not was_offered())
 
 
 # -- interface commune --------------------------------------------------------------------------

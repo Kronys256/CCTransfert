@@ -142,7 +142,8 @@ onglets :
 - **Diagnostic** : l'équivalent de `CCTransfert doctor`, avec la copie du JSON.
 - **Réglages** :
   - les raccourcis (bureau, menu Démarrer ou menu des applications), qu'on coche ou
-    décoche ;
+    décoche. Au premier lancement, l'interface propose une fois de les créer, sauf si
+    un raccourci existe déjà ;
   - les mises à jour (version installée, vérification automatique, « Vérifier
     maintenant »).
 
@@ -248,8 +249,13 @@ Options utiles :
 Au démarrage de l'interface, au plus une fois par jour, CCTransfert interroge l'API
 publique des releases GitHub. C'est un appel anonyme : seul l'en-tête
 `User-Agent: CCTransfert/<version>` est envoyé. Si une version plus récente existe, un
-bandeau propose de la **télécharger et l'installer**. On peut aussi l'ignorer, ou ne
-rien faire. On désactive cette vérification dans **Réglages** ; `CCTransfert update`
+bandeau propose de la **télécharger et l'installer**. On peut aussi répondre « Plus
+tard » ou « Ignorer cette version » : le bandeau se referme, mais un bouton « Mise à
+jour X disponible » reste à côté du numéro de version, en haut de la fenêtre. Un clic
+dessus rouvre le bandeau pour accepter quand on veut. Une version ignorée n'affiche
+plus le bandeau au démarrage, seulement ce bouton. Après la mise à jour, CCTransfert
+redémarre et rouvre le fichier `.CCTransfert` en cours ; un import ou un export en
+cours se termine d'abord. On désactive cette vérification dans **Réglages** ; `CCTransfert update`
 fait la même chose en ligne de commande.
 
 | Installation | Mise à jour |
