@@ -162,6 +162,10 @@ onglets :
   - les mises à jour (version installée, vérification automatique, versions de test,
     « Vérifier maintenant »).
 
+Les boutons **Parcourir…** ouvrent un sélecteur de dossiers intégré. Son bouton **Ouvrir
+l'Explorateur Windows…** (ou « le sélecteur du système » : zenity ou kdialog sous Linux, le
+Finder sous macOS) ouvre à la place la fenêtre habituelle du système.
+
 L'interface est une page locale servie par CCTransfert :
 - elle écoute uniquement sur `127.0.0.1` et est protégée par un jeton aléatoire ;
 - elle s'ouvre dans un profil de navigateur dédié (`~/.CCTransfert/browser-profile`) :
@@ -451,6 +455,7 @@ Organisation du code (`cctransfert/`) :
 | `exporter.py`, `importer.py` | export, import, sauvegardes et undo |
 | `doctor.py`, `cli.py`, `ui.py` | diagnostic et ligne de commande |
 | `gui/server.py`, `gui/static/` | interface graphique : API JSON locale et page HTML/CSS/JS |
+| `gui/native_dialog.py` | sélecteur de dossier ou de fichier du système (Windows, Linux, macOS) |
 | `gui/shortcuts.py` | raccourcis bureau et menu, ouverture des `.CCTransfert` (Windows, Linux) |
 | `update.py` | vérification et installation des mises à jour |
 | `launch.py`, `packaging/` | version autonome (PyInstaller) : point d'entrée, construction, vérification |

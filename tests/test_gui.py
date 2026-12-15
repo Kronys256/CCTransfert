@@ -289,3 +289,53 @@ def test_raccourcis_linux(tmp_path, monkeypatch):
     assert icon.is_file()  # encore utile à l'association
     shortcuts.set_association(False)
     assert not icon.is_file() and not shortcuts.status()["assoc"]
+
+
+def test_selecteur_du_systeme(gui, monkeypatch, tmp_path):
+    from cctransfert.gui import native_dialog as nd
+
+    call = gui["call"]
+    calls = []
+    monkeypatch.setattr(nd, "available", lambda: "Explorateur Windows")
+    monkeypatch.setattr(nd, "pick", lambda mode, start, title: calls.append((mode, start, title)) or str(tmp_path))
+    assert call("/api/state")[1]["native_picker"] == "Explorateur Windows"
+    st, r = call("/api/native-pick", {"mode": "dir", "start": str(tmp_path), "title": "Dossier du projet"})
+    assert st == 200 and r == {"path": str(tmp_path)} and calls == [("dir", str(tmp_path), "Dossier du projet")]
+    assert call("/api/native-pick", {"mode": "autre"})[0] == 400
+    monkeypatch.setattr(nd, "pick", lambda *a: None)  # annulé
+    assert call("/api/native-pick", {"mode": "file"})[1] == {"path": None}
+    monkeypatch.setattr(nd, "available", lambda: None)
+    assert call("/api/native-pick", {"mode": "dir"})[0] == 501
+
+
+def test_selecteur_linux_commandes(tmp_path, monkeypatch):
+    from cctransfert.gui import native_dialog as nd
+
+    z = nd.linux_command("zenity", "dir", "/home/a/Projets", "Dossier")
+    assert z[:3] == ["zenity", "--file-selection", "--title=Dossier"] and "--directory" in z
+    assert z[-1] == "--filename=" + os.path.join("/home/a/Projets", "")
+    z = nd.linux_command("zenity", "file", "", "Fichier")
+    assert "--directory" not in z and any(a.startswith("--file-filter=Fichiers CCTransfert | *.CCTransfert") for a in z)
+    assert nd.linux_command("kdialog", "dir", "/x", "T") == ["kdialog", "--title", "T", "--getexistingdirectory", "/x"]
+    assert nd.linux_command("kdialog", "file", "/x", "T")[3] == "--getopenfilename"
+
+    class R:
+        def __init__(self, code, out="", err=""):
+            self.returncode, self.stdout, self.stderr = code, out, err
+
+    monkeypatch.setattr(nd.subprocess, "run", lambda *a, **k: R(0, "/home/a/Projets/\n"))
+    assert nd._run_dialog(["zenity"]) == "/home/a/Projets"
+    monkeypatch.setattr(nd.subprocess, "run", lambda *a, **k: R(1))
+    assert nd._run_dialog(["zenity"]) is None  # annulé
+    monkeypatch.setattr(nd.subprocess, "run", lambda *a, **k: R(5, err="Gtk-WARNING: cannot open display"))
+    with pytest.raises(nd.NativeDialogError):
+        nd._run_dialog(["zenity"])
+
+    monkeypatch.setattr(nd.os, "name", "posix")
+    monkeypatch.setattr(nd.sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    assert nd.available() is None  # pas d'affichage : pas de bouton
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(nd.shutil, "which", lambda name: "/usr/bin/kdialog" if name == "kdialog" else None)
+    assert nd.available() == "sélecteur KDE"

@@ -184,6 +184,26 @@ function pickPath({ mode = "dir", start = "", title } = {}) {
   $("#picker-hint").textContent = mode === "dir"
     ? "Vous pouvez aussi taper un chemin qui n'existe pas encore."
     : "Cliquez sur un fichier .CCTransfert.";
+  const native = state.info && state.info.native_picker;
+  const nb = $("#picker-native");
+  nb.hidden = !native;
+  nb.disabled = false;
+  nb.textContent = native === "Explorateur Windows" ? "Ouvrir l'Explorateur Windows…" : "Ouvrir le sélecteur du système…";
+  nb.title = native ? "Choisir avec la fenêtre habituelle du système (" + native + ")" : "";
+  nb.onclick = async () => {
+    nb.disabled = true;
+    const label = nb.textContent;
+    nb.textContent = "Fenêtre ouverte…";
+    try {
+      const r = await api("/api/native-pick", { method: "POST",
+        body: { mode, start: $("#picker-path").value.trim() || picker.path, title: $("#picker-title").textContent } });
+      if (r.path) { pickerDone(r.path); return; }
+    } catch (e) {
+      toast(e.message, true);
+    }
+    nb.textContent = label;
+    nb.disabled = false;
+  };
   const dlg = $("#picker");
   dlg.returnValue = "";
   dlg.showModal();

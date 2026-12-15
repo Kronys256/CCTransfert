@@ -474,11 +474,16 @@ dialog.modal::backdrop { background: rgba(10, 12, 18, .45); }
 .modal-foot { display: flex; align-items: center; gap: 8px; justify-content: flex-end; padding: 12px 18px; border-top: 1px solid var(--border); }
 .modal-foot .muted { margin-right: auto; }
 dialog.picker { width: min(860px, 94vw); }
-.picker-body { display: grid; grid-template-columns: 170px 1fr; min-height: 380px; max-height: 62vh; }
+/* Hauteur fixe et ligne bornée (minmax(0, 1fr)) : une longue liste défile dans .entries au lieu
+   de déborder par-dessus le pied de la fenêtre. */
+.picker-body { display: grid; grid-template-columns: 170px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+  height: min(62vh, 560px); min-height: 260px; flex: 1 1 auto; }
 .shortcuts { border-right: 1px solid var(--border); padding: 10px 8px; overflow: auto; }
 .shortcuts button { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--text); font: inherit; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
 .shortcuts button:hover { background: var(--hover); }
-.browser { display: flex; flex-direction: column; min-height: 0; }
+.browser { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.modal-foot .native-pick { margin-right: auto; }
+.modal-foot .native-pick + .muted { margin-right: 0; }
 .pathbar { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--border); }
 .pathbar input { flex: 1; font-family: var(--mono); font-size: 12.5px; }
 .entries { list-style: none; margin: 0; padding: 6px; overflow: auto; flex: 1; }
@@ -512,7 +517,7 @@ dialog.picker { width: min(860px, 94vw); }
   .list-pane { max-height: 50vh; }
   .machine { display: none; }
   .kv { grid-template-columns: 1fr; }
-  .picker-body { grid-template-columns: 1fr; }
+  .picker-body { grid-template-columns: minmax(0, 1fr); }
   .shortcuts { display: none; }
 }
 

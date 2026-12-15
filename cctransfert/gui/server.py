@@ -38,6 +38,7 @@ from ..importer import (
     prune_journals, recalled_mapping, relocate_session, remember_mapping, tool_home, undo, undo_check,
 )
 from .. import crypto
+from . import native_dialog
 from .. import update as up
 from ..jsonio import write_json_atomic
 from ..profile import find_claude, local_profile
@@ -253,6 +254,7 @@ class App:
                 "export_dir": self.prefs().get("export_dir") or _downloads_dir(),
                 "export_opts": dict(EXPORT_DEFAULTS, **(self.prefs().get("export_opts") or {})),
                 "theme": self.prefs().get("theme") or "system",
+                "native_picker": native_dialog.available(),
                 "cwd": os.path.realpath(p.cwd) if p.cwd else None,
                 "windows": len(self.pages),
                 "preload": self.preload}
@@ -599,6 +601,21 @@ class App:
     def api_doctor(self, q, body):
         return doctor_mod.collect(self.profile)
 
+    def api_native_pick(self, q, body):
+        """Ouvre le sélecteur du système (Explorateur Windows, zenity/kdialog, Finder) et renvoie
+        le chemin choisi, ou null si on annule. La requête attend la fermeture de la fenêtre."""
+        mode = body.get("mode") or "dir"
+        if mode not in ("dir", "file"):
+            raise ApiError("mode invalide")
+        if not native_dialog.available():
+            raise ApiError("pas de sélecteur du système sur cette machine", 501, "unsupported")
+        title = str(body.get("title") or ("Choisir un dossier" if mode == "dir" else "Choisir un fichier .CCTransfert"))
+        try:
+            path = native_dialog.pick(mode, str(body.get("start") or ""), title[:200])
+        except native_dialog.NativeDialogError as e:
+            raise ApiError(str(e), 409)
+        return {"path": path}
+
     def api_fs(self, q, body):
         """Navigateur de dossiers (le navigateur web ne donne pas accès aux chemins locaux)."""
         want_files = q.get("files") == "1"
@@ -715,6 +732,7 @@ ROUTES = {
     ("POST", "/api/backups/clear"): "api_backups_clear",
     ("GET", "/api/journals"): "api_journals", ("POST", "/api/undo"): "api_undo",
     ("GET", "/api/doctor"): "api_doctor", ("GET", "/api/fs"): "api_fs", ("GET", "/api/stat"): "api_stat",
+    ("POST", "/api/native-pick"): "api_native_pick",
     ("POST", "/api/open"): "api_open", ("POST", "/api/ping"): "api_ping", ("POST", "/api/bye"): "api_bye",
     ("POST", "/api/quit"): "api_quit",
 }
