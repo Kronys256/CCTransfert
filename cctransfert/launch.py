@@ -40,9 +40,55 @@ def show_error(msg):
             return
 
 
+def independent_children(environ=None, frozen=None, platform=None):
+    """Version autonome : les programmes lancés depuis l'exe doivent en être indépendants.
+
+    Depuis PyInstaller 6.9, un processus lancé avec le même exe (le redémarrage après une
+    mise à jour) hérite des variables internes de PyInstaller et réutilise le dossier
+    temporaire `_MEI…` de l'instance en cours, que celle-ci supprime en se fermant :
+    `base_library.zip` disparaît et le premier import échoue (« No such file or directory:
+    …\\_MEI…\\base_library.zip »). PYINSTALLER_RESET_ENVIRONMENT=1 force une nouvelle
+    extraction. Sous Linux, LD_LIBRARY_PATH pointe vers ce dossier : on rend aux programmes
+    externes (navigateur, terminal, xdg-open) la valeur d'origine. Le processus en cours
+    n'en dépend plus : le chargeur lit LD_LIBRARY_PATH au démarrage seulement."""
+    env = os.environ if environ is None else environ
+    if not (getattr(sys, "frozen", False) if frozen is None else frozen):
+        return env
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    if (sys.platform if platform is None else platform).startswith("linux"):
+        orig = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        if orig is not None:
+            env["LD_LIBRARY_PATH"] = orig
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
+def relaunch_if_shared(environ=None, frozen=None, popen=None):
+    """Redémarrage lancé par une version ≤ 1.3.2 (sans PYINSTALLER_RESET_ENVIRONMENT) : cette
+    instance tourne dans le dossier _MEI de l'ancienne, qui va être supprimé. On se relance
+    aussitôt en instance indépendante, avant tout import paresseux. Renvoie True si c'est fait."""
+    env = os.environ if environ is None else environ
+    if not (getattr(sys, "frozen", False) if frozen is None else frozen):
+        return False
+    if not env.get("CCT_WAIT_PID") or env.get("CCT_INDEPENDENT") == "1":
+        return False
+    child = dict(env, PYINSTALLER_RESET_ENVIRONMENT="1", CCT_INDEPENDENT="1")
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "env": child}
+    if os.name == "nt":
+        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # détaché, sans console
+    else:
+        kw["start_new_session"] = True
+    (popen or subprocess.Popen)([sys.executable] + sys.argv[1:], **kw)
+    return True
+
+
 def main(argv=None):
+    if argv is None and relaunch_if_shared():
+        return 0
     from . import update
 
+    independent_children()
     update.cleanup_old_binary()
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or (len(argv) == 1 and argv[0].lower().endswith(BUNDLE_EXT) and os.path.isfile(argv[0])):

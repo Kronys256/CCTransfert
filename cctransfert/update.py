@@ -333,7 +333,9 @@ def apply(release=None, progress=None):
 
 def spawn_restart(cmd):
     """Relance l'interface ; le nouveau processus attend que celui-ci soit terminé."""
-    env = dict(os.environ, CCT_WAIT_PID=str(os.getpid()))
+    # PYINSTALLER_RESET_ENVIRONMENT : la nouvelle instance extrait son propre dossier _MEI au
+    # lieu de réutiliser le nôtre, supprimé dès que ce processus se termine (voir launch.py).
+    env = dict(os.environ, CCT_WAIT_PID=str(os.getpid()), PYINSTALLER_RESET_ENVIRONMENT="1", CCT_INDEPENDENT="1")
     kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "env": env}
     if os.name == "nt":
         kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # détaché, sans console

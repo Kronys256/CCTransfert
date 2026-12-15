@@ -166,3 +166,32 @@ def test_canal_beta_et_preversions(monkeypatch):
     r = up.check()  # changement de canal : le cache du canal stable n'est pas réutilisé
     assert r["channel"] == "beta" and r["latest"]["version"] == "10.0.0-beta.2" and r["available"]
     assert up.is_newer("1.3.0", "1.3.0-rc.1") and not up.is_newer("1.3.0-beta.1", "1.3.0")
+
+
+def test_relance_independante_de_l_exe(monkeypatch):
+    """La nouvelle instance ne doit pas réutiliser le dossier _MEI de l'ancienne (PyInstaller ≥ 6.9)."""
+    from cctransfert import launch
+
+    seen = {}
+    monkeypatch.setattr(up.subprocess, "Popen", lambda cmd, **kw: seen.update(cmd=cmd, **kw))
+    up.spawn_restart(["CCTransfert.exe", "gui"])
+    assert seen["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1" and seen["env"]["CCT_WAIT_PID"] == str(os.getpid())
+    assert seen["env"]["CCT_INDEPENDENT"] == "1"  # la nouvelle instance ne se relancera pas une seconde fois
+
+    # Relancée par une version ≤ 1.3.2 : on se relance aussitôt en instance indépendante.
+    calls = []
+    popen = lambda cmd, **kw: calls.append(kw["env"])  # noqa: E731
+    assert not launch.relaunch_if_shared({"CCT_WAIT_PID": "12"}, frozen=False, popen=popen)
+    assert not launch.relaunch_if_shared({}, frozen=True, popen=popen)  # lancement normal
+    assert not launch.relaunch_if_shared({"CCT_WAIT_PID": "12", "CCT_INDEPENDENT": "1"}, frozen=True, popen=popen)
+    assert launch.relaunch_if_shared({"CCT_WAIT_PID": "12"}, frozen=True, popen=popen)
+    assert calls == [{"CCT_WAIT_PID": "12", "PYINSTALLER_RESET_ENVIRONMENT": "1", "CCT_INDEPENDENT": "1"}]
+
+    env = {"PATH": "p", "LD_LIBRARY_PATH": "/tmp/_MEIabc", "LD_LIBRARY_PATH_ORIG": "/opt/lib"}
+    assert launch.independent_children(dict(env), frozen=False) == env  # lancé depuis Python : rien ne change
+    out = launch.independent_children(dict(env), frozen=True, platform="linux")
+    assert out == {"PATH": "p", "LD_LIBRARY_PATH": "/opt/lib", "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+    out = launch.independent_children({"LD_LIBRARY_PATH": "/tmp/_MEIabc"}, frozen=True, platform="linux")
+    assert out == {"PYINSTALLER_RESET_ENVIRONMENT": "1"}
+    out = launch.independent_children({"PATH": "p"}, frozen=True, platform="win32")
+    assert out == {"PATH": "p", "PYINSTALLER_RESET_ENVIRONMENT": "1"}
